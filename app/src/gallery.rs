@@ -203,15 +203,13 @@ impl Render for Gallery {
             )
             .child(
                 row()
-                    .child(
-                        Switch::new("s1", "An", self.on).on_change(
-                            cx.listener(|this, on: &bool, _, cx| {
-                                this.on = *on;
-                                cx.notify();
-                            })
-                            .to_value(),
-                        ),
-                    )
+                    .child(Switch::new("s1", "An", self.on).on_change({
+                        let set = cx.listener(|this, on: &bool, _, cx| {
+                            this.on = *on;
+                            cx.notify();
+                        });
+                        move |on, window, cx| set(&on, window, cx)
+                    }))
                     .child(Switch::new("s2", "Aus", !self.on))
                     .child(Switch::new("s3", "Fest", true).disabled(true))
                     .child(
