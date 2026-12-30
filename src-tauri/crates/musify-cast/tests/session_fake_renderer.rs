@@ -7,13 +7,13 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use musify_audio::api::{EngineEvent, PlaybackState, SourceLocation};
+use musify_cast::NetGate;
 use musify_cast::connect::connect;
 use musify_cast::renderer::{DeviceAddress, DeviceKind, FoundDevice, NetworkDevice, Protocol};
 use musify_cast::session::{
     EndReason, MediaHost, RemoteCommand, RemoteMeta, RemoteTrack, Session, SessionEvent,
 };
 use musify_cast::upnp::{DeviceDescription, ServiceInfo};
-use musify_cast::NetGate;
 
 const AV: &str = "urn:schemas-upnp-org:service:AVTransport:1";
 

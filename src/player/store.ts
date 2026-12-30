@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { createJSONStorage, persist, type StateStorage } from "zustand/middleware";
+import { persist, type PersistStorage, type StorageValue } from "zustand/middleware";
 import type { Track } from "@/api/provider";
 import { moveItems } from "@/lib/dnd";
 import { readPersisted, writePersisted } from "@/lib/persist";
@@ -25,6 +25,8 @@ interface QueueItem {
   manual: boolean;
   /** Added by Shuffle+ or autoplay, not part of the original context. */
   recommended?: boolean;
+  /** Removed from the upcoming list by the user: stays out when the order is rebuilt. */
+  removed?: boolean;
 }
 
 interface PlayerState {
@@ -47,6 +49,8 @@ interface PlayerState {
   buffering: boolean;
   volume: number;
   muted: boolean;
+  /** This computer's volume while a network speaker uses `volume` and `muted`. */
+  localVolume: { volume: number; muted: boolean } | null;
   shuffle: ShuffleMode;
   repeat: RepeatMode;
 
@@ -75,6 +79,10 @@ interface PlayerState {
   seek(positionMs: number): void;
   setVolume(volume: number): void;
   toggleMute(): void;
+  /** A network speaker takes over the volume control: set this computer's volume aside. */
+  holdLocalVolume(): void;
+  /** Back on this computer: its own volume again. */
+  restoreLocalVolume(): void;
   cycleRepeat(): void;
   /** `recommendations` are mixed in for Shuffle+ ("smart"). */
   setShuffle(mode: ShuffleMode, recommendations?: Track[]): void;
@@ -144,12 +152,100 @@ function following(
   return item ? { item, manual: false, orderIndex } : null;
 }
 
+type PersistedPlayer = Pick<
+  PlayerState,
+  | "context"
+  | "contextItems"
+  | "order"
+  | "orderIndex"
+  | "manualQueue"
+  | "current"
+  | "positionMs"
+  | "durationMs"
+  | "volume"
+  | "muted"
+  | "shuffle"
+  | "repeat"
+>;
+
+/** The position has an entry of its own: it changes many times a second, the queue does not. */
+interface SavedPosition {
+  /** Queue key it belongs to. */
+  key: string | null;
+  positionMs: number;
+  durationMs: number;
+}
+
+const FILE = "player.json";
+const NAME = "musify.player";
+const positionName = (name: string) => `${name}.position`;
+/** While playing, the position is written at most this often. */
+const POSITION_EVERY_MS = 5_000;
+
+/** What the two entries were last written with. */
+let writtenQueue: PersistedPlayer | null = null;
+let writtenPosition = { positionMs: 0, durationMs: 0, at: 0 };
+
+function writePosition(
+  name: string,
+  s: Pick<PlayerState, "current" | "positionMs" | "durationMs">,
+): Promise<void> {
+  writtenPosition = { positionMs: s.positionMs, durationMs: s.durationMs, at: Date.now() };
+  const position: SavedPosition = {
+    key: s.current?.key ?? null,
+    positionMs: s.positionMs,
+    durationMs: s.durationMs,
+  };
+  return writePersisted(FILE, positionName(name), position);
+}
+
 /** Queue state survives restarts (plugin-store file in the app, localStorage in the preview). */
-const storage: StateStorage = {
-  getItem: async (name) => (await readPersisted<string>("player.json", name)) ?? null,
-  setItem: (name, value) => writePersisted("player.json", name, value),
-  removeItem: (name) => writePersisted("player.json", name, null),
+const storage: PersistStorage<PersistedPlayer> = {
+  async getItem(name) {
+    // Both reads start before anything can be written.
+    const [raw, position] = await Promise.all([
+      readPersisted<string>(FILE, name),
+      readPersisted<SavedPosition>(FILE, positionName(name)),
+    ]);
+    if (!raw) return null;
+    const saved = JSON.parse(raw) as StorageValue<PersistedPlayer>;
+    if (position && position.key === saved.state.current?.key) {
+      saved.state.positionMs = position.positionMs;
+      saved.state.durationMs = position.durationMs;
+    }
+    return saved;
+  },
+  // Called after every change of the store, so it has to sort out what needs writing at all.
+  setItem(name, value) {
+    const state = value.state;
+    const queue = writtenQueue;
+    const queueChanged =
+      !queue ||
+      (Object.keys(state) as (keyof PersistedPlayer)[]).some(
+        (k) => k !== "positionMs" && k !== "durationMs" && state[k] !== queue[k],
+      );
+    if (queueChanged) {
+      writtenQueue = state;
+      return Promise.all([writePersisted(FILE, name, JSON.stringify(value)), writePosition(name, state)]);
+    }
+    const moved =
+      state.positionMs !== writtenPosition.positionMs || state.durationMs !== writtenPosition.durationMs;
+    // Not playing (pause, seek while paused): nothing else may follow, so it is written right away.
+    const due = !usePlayer.getState().isPlaying || Date.now() - writtenPosition.at >= POSITION_EVERY_MS;
+    return moved && due ? writePosition(name, state) : undefined;
+  },
+  removeItem(name) {
+    writtenQueue = null;
+    return Promise.all([writePersisted(FILE, name, null), writePersisted(FILE, positionName(name), null)]);
+  },
 };
+
+/** Writes the position now, however recently it was written (before the app closes). */
+export function flushPosition(): Promise<void> {
+  const s = usePlayer.getState();
+  // Nothing loaded (or not restored yet): leave the saved position alone.
+  return s.current ? writePosition(NAME, s) : Promise.resolve();
+}
 
 /**
  * Queue and transport state. The UI changes it; `src/player/bridge.ts` forwards user intent
@@ -171,6 +267,7 @@ export const usePlayer = create<PlayerState>()(
       buffering: false,
       volume: 0.8,
       muted: false,
+      localVolume: null,
       shuffle: "off",
       repeat: "off",
       startNonce: 0,
@@ -270,32 +367,56 @@ export const usePlayer = create<PlayerState>()(
         }),
       setVolume: (volume) => set({ volume: Math.max(0, Math.min(1, volume)), muted: false }),
       toggleMute: () => set({ muted: !get().muted }),
+      // Kept when already set aside: `volume` is the speaker's then.
+      holdLocalVolume: () =>
+        set({ localVolume: get().localVolume ?? { volume: get().volume, muted: get().muted } }),
+      restoreLocalVolume() {
+        const saved = get().localVolume;
+        if (saved) set({ ...saved, localVolume: null });
+      },
       cycleRepeat: () =>
         set({ repeat: get().repeat === "off" ? "all" : get().repeat === "all" ? "one" : "off" }),
 
       setShuffle(mode, recommendations = []) {
         const s = get();
-        // Drop earlier recommendations (they are always at the end of contextItems).
-        const originals = s.contextItems.filter((i) => !i.recommended);
-        if (originals.length === 0) {
+        // Where the context stands: at the current track, or, while a queued one plays, the last before it.
+        const cursorKey =
+          s.current && !s.current.manual ? s.current.key : s.contextItems[s.order[s.orderIndex] ?? -1]?.key;
+        // Drop earlier recommendations (they are always at the end of contextItems), but not the one the
+        // queue stands at. Removed entries stay listed, outside the order.
+        const items = s.contextItems.filter((i) => !i.recommended || i.key === cursorKey);
+        const live = items.flatMap((item, i) => (item.removed ? [] : [i]));
+        if (live.length === 0) {
           set({ shuffle: mode });
           return;
         }
-        const currentKey = s.current && !s.current.manual ? s.current.key : undefined;
         const currentIndex = Math.max(
           0,
-          originals.findIndex((i) => i.key === currentKey),
+          items.findIndex((i) => i.key === cursorKey),
         );
-        let items = originals;
-        let order = playOrder(originals, currentIndex, mode === "off" ? "off" : "shuffle");
+        let contextItems = items;
+        let order = playOrder(
+          live.map((i) => items[i]!),
+          Math.max(0, live.indexOf(currentIndex)),
+          mode === "off" ? "off" : "shuffle",
+        ).map((i) => live[i]!);
+        if (mode === "off" && items[currentIndex]?.recommended) {
+          // A recommendation has no place in the context: go on after the last context track heard.
+          const heard = s.order
+            .slice(0, s.orderIndex)
+            .map((i) => s.contextItems[i]!)
+            .findLast((i) => !i.recommended);
+          order = order.filter((i) => i !== currentIndex);
+          order.splice(order.findIndex((i) => items[i] === heard) + 1, 0, currentIndex);
+        }
         if (mode === "smart" && recommendations.length > 0) {
-          const known = new Set(originals.map((i) => i.track.id));
+          const known = new Set(items.map((i) => i.track.id));
           const extra = recommendations.filter((t) => !known.has(t.id)).map((t) => makeItem(t, false, true));
-          items = [...originals, ...extra];
-          const extraIndices = extra.map((_, i) => originals.length + i);
+          contextItems = [...items, ...extra];
+          const extraIndices = extra.map((_, i) => items.length + i);
           order = [order[0]!, ...interleave(order.slice(1), extraIndices)];
         }
-        set({ shuffle: mode, contextItems: items, order, orderIndex: order.indexOf(currentIndex) });
+        set({ shuffle: mode, contextItems, order, orderIndex: order.indexOf(currentIndex) });
       },
 
       addToQueue: (tracks) =>
@@ -315,14 +436,17 @@ export const usePlayer = create<PlayerState>()(
       removeFromQueue(keys) {
         const s = get();
         const drop = new Set(keys);
-        const dropIndices = new Set(
-          s.contextItems.map((item, i) => (drop.has(item.key) ? i : -1)).filter((i) => i >= 0),
-        );
         const head = s.order.slice(0, s.orderIndex + 1);
-        const upcoming = s.order.slice(s.orderIndex + 1).filter((i) => !dropIndices.has(i));
+        const upcoming = s.order.slice(s.orderIndex + 1);
+        const gone = new Set(upcoming.filter((i) => drop.has(s.contextItems[i]?.key ?? "")));
         set({
           manualQueue: s.manualQueue.filter((i) => !drop.has(i.key)),
-          order: [...head, ...upcoming],
+          order: [...head, ...upcoming.filter((i) => !gone.has(i))],
+          // Marked, so that rebuilding the order (shuffle) does not bring them back.
+          contextItems:
+            gone.size > 0
+              ? s.contextItems.map((item, i) => (gone.has(i) ? { ...item, removed: true } : item))
+              : s.contextItems,
         });
       },
 
@@ -335,6 +459,7 @@ export const usePlayer = create<PlayerState>()(
           order: [],
           orderIndex: 0,
           manualQueue: [],
+          history: [],
           current: null,
           isPlaying: false,
           positionMs: 0,
@@ -417,11 +542,11 @@ export const usePlayer = create<PlayerState>()(
       setBuffering: (buffering) => set({ buffering }),
     }),
     {
-      name: "musify.player",
+      name: NAME,
       version: 1,
-      storage: createJSONStorage(() => storage),
+      storage,
       // Persist the queue and transport settings; never resume playing on startup by itself.
-      partialize: (s) => ({
+      partialize: (s): PersistedPlayer => ({
         context: s.context,
         contextItems: s.contextItems,
         order: s.order,
@@ -430,8 +555,9 @@ export const usePlayer = create<PlayerState>()(
         current: s.current,
         positionMs: s.positionMs,
         durationMs: s.durationMs,
-        volume: s.volume,
-        muted: s.muted,
+        // A network speaker's volume must not become this computer's after a restart.
+        volume: s.localVolume?.volume ?? s.volume,
+        muted: s.localVolume?.muted ?? s.muted,
         shuffle: s.shuffle,
         repeat: s.repeat,
       }),

@@ -41,6 +41,8 @@ struct FakeState {
     media_status: Value,
     /// Answer LOAD with LOAD_FAILED.
     reject_load: bool,
+    /// Answer a media GET_STATUS that names a media session with INVALID_REQUEST.
+    forgot_session: bool,
 }
 
 struct Fake {
@@ -63,6 +65,7 @@ impl Fake {
             volume: 0.5,
             media_status: json!([]),
             reject_load: false,
+            forgot_session: false,
         }));
         let (push, pushed) = channel();
         let shared = state.clone();
@@ -218,6 +221,15 @@ fn serve(
                     NS_MEDIA,
                     TRANSPORT,
                     json!({ "type": "MEDIA_STATUS", "requestId": request_id, "status": state.media_status }),
+                ));
+            }
+            (NS_MEDIA, "GET_STATUS")
+                if state.forgot_session && json.get("mediaSessionId").is_some() =>
+            {
+                replies.push((
+                    NS_MEDIA,
+                    TRANSPORT,
+                    json!({ "type": "INVALID_REQUEST", "requestId": request_id, "reason": "INVALID_MEDIA_SESSION_ID" }),
                 ));
             }
             (NS_MEDIA, "GET_STATUS" | "PLAY" | "PAUSE" | "SEEK" | "STOP") => {
@@ -588,6 +600,40 @@ fn a_status_without_our_app_means_taken_over() {
     renderer.close();
     std::thread::sleep(Duration::from_millis(100));
     assert!(fake.log().iter().all(|s| s.kind() != "STOP"));
+}
+
+/// The `status` array of a receiver that plays `url` in a media session other than ours.
+fn other_session(url: &str) -> Value {
+    json!([{
+        "mediaSessionId": MEDIA_SESSION + 1, "playerState": "PLAYING", "currentTime": 3.0,
+        "media": { "contentId": url }
+    }])
+}
+
+#[test]
+fn another_senders_media_means_taken_over() {
+    let fake = Fake::start(false);
+    let mut renderer = fake.renderer(&open_gate());
+    renderer.load(&track(), 0, true).unwrap();
+
+    // Media from our own proxy (a late answer to an earlier load) is not foreign, and not ours.
+    fake.set_media_status(other_session("http://192.168.1.2:4000/t/SECRET/2.flac"));
+    let status = renderer.status().unwrap();
+    assert_eq!(status.state, TransportState::Stopped);
+    assert_eq!(status.position_ms, None);
+
+    fake.set_media_status(other_session("http://other-app/song.mp3"));
+    assert!(matches!(renderer.status(), Err(RendererError::TakenOver)));
+}
+
+#[test]
+fn a_takeover_is_seen_when_our_media_session_is_gone() {
+    let fake = Fake::start(false);
+    let mut renderer = fake.renderer(&open_gate());
+    renderer.load(&track(), 0, true).unwrap();
+    fake.set_media_status(other_session("http://other-app/song.mp3"));
+    fake.state.lock().unwrap().forgot_session = true;
+    assert!(matches!(renderer.status(), Err(RendererError::TakenOver)));
 }
 
 #[test]

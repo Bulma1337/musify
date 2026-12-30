@@ -1,4 +1,4 @@
-import { ProviderError, type MusicProvider } from "@/api/provider";
+import { isUnreachable, ProviderError, type MusicProvider } from "@/api/provider";
 import { FAVORITES_ID, removeCollectionDownload, scheduleSync } from "./actions";
 
 export interface ProviderHooks {
@@ -7,7 +7,7 @@ export interface ProviderHooks {
 }
 
 export function isNetworkError(error: unknown): boolean {
-  return error instanceof ProviderError && (error.kind === "network" || error.kind === "timeout");
+  return error instanceof ProviderError && isUnreachable(error);
 }
 
 /** Keeps downloaded playlists and the favorites in line after the user changed them on the server. */

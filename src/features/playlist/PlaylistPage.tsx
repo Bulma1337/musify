@@ -16,7 +16,7 @@ import {
   Search,
   Trash2,
 } from "lucide-react";
-import type { PlaylistDetail } from "@/api/provider";
+import type { PlaylistDetail, Track } from "@/api/provider";
 import { hasCustomCover, imageFileToCover, useCustomCovers } from "@/api/customCovers";
 import { usePlaylist } from "@/api/queries";
 import { useProvider } from "@/api/session";
@@ -35,6 +35,14 @@ import { formatLongDuration } from "@/lib/format";
 import { loaders, playOrToggle, useIsContextPlaying } from "@/player/actions";
 import { usePlayer } from "@/player/store";
 import { dialogContent, dialogOverlay, EditPlaylistDialog } from "./EditPlaylistDialog";
+
+/** The latest queued row edit of each playlist. They run one after another: each builds on the last. */
+const writes = new Map<string, Promise<void>>();
+
+/** Whether both lists hold the same entries in the same places. */
+const sameRows = (a: Track[], b: Track[]) =>
+  a.length === b.length &&
+  a.every((t, i) => t.id === b[i]!.id && t.playlistEntryId === b[i]!.playlistEntryId);
 
 function PlaylistView({ playlist }: { playlist: PlaylistDetail }) {
   const { t } = useTranslation();
@@ -71,19 +79,47 @@ function PlaylistView({ playlist }: { playlist: PlaylistDetail }) {
     void client.invalidateQueries({ queryKey: [provider.server.id, "playlists"] });
   }
 
-  /** Drag-and-drop reorder: optimistic update, then the server; rolls back on failure. */
-  async function reorder(from: number[], to: number) {
+  /**
+   * Row edits (remove, reorder): the list changes at once, the server after the edits before it. Both
+   * address rows by position and a reorder may replace the whole list, so nothing is written unless
+   * the server still holds exactly the rows the edit was made on.
+   */
+  async function editRows(tracks: Track[], write: () => Promise<void>, done?: () => void) {
     const key = [provider.server.id, "playlist", playlist.id];
-    const previous = client.getQueryData<PlaylistDetail>(key);
+    const queue = key.join("/");
+    const shown = playlist.tracks;
+    const show = (rows: Track[]) =>
+      client.setQueryData<PlaylistDetail>(
+        key,
+        (old) => old && { ...old, tracks: rows, trackCount: rows.length },
+      );
+    // A refetch on its way would bring the old rows back.
+    await client.cancelQueries({ queryKey: key });
+    show(tracks);
+    const run: Promise<void> = (writes.get(queue) ?? Promise.resolve()).then(async () => {
+      const isLast = () => writes.get(queue) === run;
+      try {
+        const server = await provider.getPlaylist(playlist.id);
+        if (!sameRows(server.tracks, shown)) throw new Error("The playlist changed on the server");
+        await write();
+        done?.();
+      } catch (error) {
+        // Not while a later edit waits: the list shows that one's rows.
+        if (isLast()) show(shown);
+        toastError(describeError(t, error));
+      }
+      // Also after a failure, to show what the server has now. Refetching while more edits wait would
+      // show rows that are about to change again.
+      if (isLast()) invalidate();
+    });
+    writes.set(queue, run);
+    await run;
+  }
+
+  /** Drag-and-drop reorder. */
+  function reorder(from: number[], to: number) {
     const tracks = moveItems(playlist.tracks, from, to);
-    client.setQueryData<PlaylistDetail>(key, { ...playlist, tracks });
-    try {
-      await provider.reorderPlaylist(playlist.id, tracks);
-      invalidate();
-    } catch (error) {
-      if (previous) client.setQueryData(key, previous);
-      toastError(describeError(t, error));
-    }
+    void editRows(tracks, () => provider.reorderPlaylist(playlist.id, tracks));
   }
 
   async function update(changes: { name?: string; comment?: string; public?: boolean }, message: string) {
@@ -100,14 +136,13 @@ function PlaylistView({ playlist }: { playlist: PlaylistDetail }) {
     }
   }
 
-  async function remove(indices: number[]) {
-    try {
-      await provider.removeFromPlaylist(playlist.id, indices);
-      invalidate();
-      toast(t("playlist.removed", { count: indices.length }));
-    } catch (error) {
-      toastError(describeError(t, error));
-    }
+  function remove(indices: number[]) {
+    const gone = new Set(indices);
+    void editRows(
+      playlist.tracks.filter((_, i) => !gone.has(i)),
+      () => provider.removeFromPlaylist(playlist.id, indices),
+      () => toast(t("playlist.removed", { count: indices.length })),
+    );
   }
 
   async function deletePlaylist() {
@@ -280,7 +315,7 @@ function PlaylistView({ playlist }: { playlist: PlaylistDetail }) {
             tracks={visibleTracks}
             dragOrigin={`playlist:${playlist.id}`}
             // Reordering only makes sense on the full, unfiltered list.
-            onReorder={editable && !filter.trim() ? (from, to) => void reorder(from, to) : undefined}
+            onReorder={editable && !filter.trim() ? reorder : undefined}
             onPlay={(index) => usePlayer.getState().playTracks(visibleTracks, index, context)}
             menuExtra={
               editable
@@ -289,7 +324,7 @@ function PlaylistView({ playlist }: { playlist: PlaylistDetail }) {
                       <ContextMenu.Separator className={menuSeparator} />
                       <ContextMenu.Item
                         className={menuItem}
-                        onSelect={() => void remove(indices.map((i) => entries[i]!.index))}
+                        onSelect={() => remove(indices.map((i) => entries[i]!.index))}
                       >
                         <ListX size={16} /> {t("playlist.removeFromPlaylist")}
                       </ContextMenu.Item>

@@ -126,6 +126,41 @@ describe("skipping a track that can't be played", () => {
   });
 });
 
+describe("changing shuffle", () => {
+  beforeEach(reset);
+
+  const upcoming = () => upcomingContextItems(usePlayer.getState()).map((i) => i.track.id);
+
+  it("keeps the position in the context while a queued track plays", () => {
+    usePlayer.getState().playTracks(fakeTracks, 6, context);
+    usePlayer.getState().addToQueue([fakeTracks[0]!]);
+    usePlayer.getState().next();
+    usePlayer.getState().setShuffle("shuffle");
+    usePlayer.getState().setShuffle("off");
+    expect(upcoming()).toEqual(["t8", "t9"]);
+  });
+
+  it("keeps the position on a recommendation", () => {
+    usePlayer.getState().playTracks(fakeTracks.slice(0, 3), 2, context);
+    usePlayer.getState().appendRecommendations([fakeTracks[7]!]);
+    usePlayer.getState().next();
+    usePlayer.getState().setShuffle("off");
+    expect(usePlayer.getState().current?.track.id).toBe("t8");
+    expect(upcoming()).toEqual([]);
+    usePlayer.getState().previous();
+    expect(usePlayer.getState().current?.track.id).toBe("t3");
+  });
+
+  it("does not bring removed tracks back", () => {
+    usePlayer.getState().playTracks(fakeTracks.slice(0, 4), 0, context);
+    usePlayer.getState().removeFromQueue([upcomingContextItems(usePlayer.getState())[1]!.key]);
+    usePlayer.getState().setShuffle("shuffle");
+    expect([...upcoming()].sort()).toEqual(["t2", "t4"]);
+    usePlayer.getState().setShuffle("off");
+    expect(upcoming()).toEqual(["t2", "t4"]);
+  });
+});
+
 describe("previous and next with repeat", () => {
   beforeEach(reset);
 

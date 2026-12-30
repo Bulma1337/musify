@@ -16,6 +16,7 @@ use tauri::Manager;
 const MIGRATIONS: &[(&str, &str)] = &[
     ("downloads", include_str!("migrations/0001_downloads.sql")),
     ("history", include_str!("migrations/0002_history.sql")),
+    ("lyrics", include_str!("migrations/0003_lyrics.sql")),
 ];
 
 pub struct Db {

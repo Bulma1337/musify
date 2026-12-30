@@ -102,6 +102,19 @@ fn garbage_and_empty_input_fail_cleanly() {
     }
 }
 
+#[test]
+fn absurd_sample_rates_are_unsupported() {
+    for rate in [1, 100, 3_000_000] {
+        let r = open_bytes(wav_bytes(rate, 2, 4096), Some("wav"));
+        assert!(
+            matches!(r, Err(DecodeError::Unsupported(_))),
+            "{rate} Hz: {:?}",
+            r.err()
+        );
+    }
+    assert!(open_bytes(wav_bytes(8_000, 2, 4096), Some("wav")).is_ok());
+}
+
 /// Deterministic mutation fuzzing of every fixture format: random byte flips and truncations.
 #[test]
 fn mutated_files_never_panic() {

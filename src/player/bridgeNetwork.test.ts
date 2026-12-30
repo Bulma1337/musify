@@ -3,7 +3,12 @@ import { useToasts } from "@/components/ui/toast";
 import i18n from "@/i18n";
 import { resetDownloads } from "@/test/downloads";
 import { createFakeProvider, fakeTracks } from "@/test/fakeProvider";
-import { connectNetworkDevice, disconnectNetworkDevice, startEngineBridge } from "./bridge";
+import {
+  connectNetworkDevice,
+  disconnectNetworkDevice,
+  ensureEngineBridge,
+  startEngineBridge,
+} from "./bridge";
 import type { EngineCommand, EngineEvent } from "./engineTypes";
 import { networkApi, useNetwork, type NetworkEvent, type SessionInfo } from "./network";
 import { usePlayer } from "./store";
@@ -60,6 +65,7 @@ describe("network speakers in the player", () => {
       shuffle: "off",
       volume: 0.8,
       muted: false,
+      localVolume: null,
     });
     engine.sent.length = 0;
     remote = [];
@@ -171,10 +177,59 @@ describe("network speakers in the player", () => {
     expect(useToasts.getState().toasts).toHaveLength(1);
   });
 
+  it("saves this computer's volume, not the speaker's", async () => {
+    usePlayer.setState({ volume: 0.2, muted: true });
+    playing();
+    await connectNetworkDevice(speaker.device.id);
+    usePlayer.getState().setVolume(1);
+    expect(usePlayer.persist.getOptions().partialize?.(usePlayer.getState())).toMatchObject({
+      volume: 0.2,
+      muted: true,
+    });
+
+    await disconnectNetworkDevice();
+    expect(usePlayer.getState()).toMatchObject({ volume: 0.2, muted: true, localVolume: null });
+  });
+
+  it("comes back to this computer when switching to another speaker fails", async () => {
+    playing();
+    await connectNetworkDevice(speaker.device.id);
+    engine.sent.length = 0;
+    // The backend closes the first speaker's session before it tries the second one.
+    vi.mocked(networkApi.connect).mockImplementationOnce(async () => {
+      fromNetwork({ type: "sessionEnded", reason: { kind: "closed" } });
+      throw new Error("refused");
+    });
+    await connectNetworkDevice("upnp:uuid:2");
+
+    expect(useNetwork.getState().active).toBeNull();
+    expect(local().find((c) => c.type === "play")).toMatchObject({ paused: true, startMs: 42_000 });
+    usePlayer.getState().togglePlay();
+    expect(local().at(-1)).toEqual({ type: "resume" });
+  });
+
   it("keeps the device list current", () => {
     fromNetwork({ type: "devices", devices: [] });
     expect(useNetwork.getState().devices).toEqual([]);
     fromNetwork({ type: "scanning", active: true });
     expect(useNetwork.getState().scanning).toBe(true);
+  });
+
+  // Last in this file: the app's bridge is never stopped.
+  it("keeps driving the speaker when the shell mounts again", async () => {
+    stop();
+    ensureEngineBridge();
+    playing();
+    await connectNetworkDevice(speaker.device.id);
+    ensureEngineBridge();
+    engine.sent.length = 0;
+
+    usePlayer.getState().togglePlay();
+    expect(remote.at(-1)).toEqual({ type: "pause" });
+    expect(local()).toEqual([]);
+
+    await disconnectNetworkDevice();
+    expect(networkApi.disconnect).toHaveBeenCalled();
+    expect(useNetwork.getState().active).toBeNull();
   });
 });

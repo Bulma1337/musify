@@ -193,6 +193,45 @@ fn dsp_auto_headroom_keeps_response_below_zero() {
     }
 }
 
+/// While an EQ change glides, the auto headroom has to keep pace with the boost: a full-scale tone
+/// in the boosted band must not rise far above full scale on the way (limiter off).
+#[test]
+fn dsp_eq_glide_keeps_its_headroom() {
+    let fs = 48_000u32;
+    let at_1k = |gain: f64| {
+        let mut gains = vec![0.0; 10];
+        gains[5] = gain;
+        let mut cfg = graphic(GraphicBands::Ten, gains);
+        cfg.eq.auto_headroom = true;
+        cfg
+    };
+    // Limits well below what a preamp ramp in linear gain reaches (+1.9 dB and +6.5 dB).
+    for (boost, limit_db) in [(12.0, 0.8), (24.0, 2.0)] {
+        for (from, to) in [(0.0, boost), (boost, 0.0)] {
+            let mut chain = DspChain::new(fs);
+            chain.set_config(&at_1k(from));
+            chain.reset();
+            let mut n = 0usize;
+            let mut tone = |chain: &mut DspChain, frames: usize| {
+                let mut buf: Vec<f64> = (n..n + frames)
+                    .flat_map(|i| {
+                        let v = (std::f64::consts::TAU * 1000.0 * i as f64 / fs as f64).sin();
+                        [v, v]
+                    })
+                    .collect();
+                n += frames;
+                chain.process(&mut buf);
+                buf.iter().fold(0.0f64, |p, v| p.max(v.abs()))
+            };
+            tone(&mut chain, fs as usize / 2);
+            chain.set_config(&at_1k(to));
+            let over = db(tone(&mut chain, fs as usize / 2));
+            println!("glide {from} → {to} dB at 1 kHz: peak {over:+.2} dBFS");
+            assert!(over <= limit_db, "{from} → {to}: {over:.2} dBFS");
+        }
+    }
+}
+
 #[test]
 fn dsp_response_reports_preamp_and_boost() {
     let cfg = parametric(vec![pf(FilterKind::Peaking, 1000.0, 6.0, 1.0)], -2.0, true);

@@ -313,6 +313,7 @@ pub struct TrackWorkerConfig {
 #[derive(Debug)]
 pub enum WorkerEvent {
     /// Opened and decoding; `start_frame` is the absolute frame (device rate) of the first ring sample.
+    /// The lengths in `info` cover the whole track, also when the stream starts later.
     Ready {
         id: TrackId,
         info: DecodedInfo,
@@ -359,7 +360,7 @@ impl TrackWorker {
 impl Drop for TrackWorker {
     fn drop(&mut self) {
         // Never joins: the thread notices the flag within one wait interval (or as soon as `open`
-        // returns) and exits on its own.
+        // or a blocked source read returns) and exits on its own.
         self.control.stop();
     }
 }

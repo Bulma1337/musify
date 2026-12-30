@@ -8,7 +8,8 @@
 //!   late-night session stays a late-night session after travelling or a DST change.
 //!
 //! All ranges are half-open `[from, to)` in Unix milliseconds (UTC); the caller turns "this
-//! year" or "last 4 weeks" into bounds in the user's local calendar.
+//! year" or "last 4 weeks" into bounds in the user's local calendar. Calendar years are matched
+//! against local time (see [`Span`]).
 
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
@@ -128,6 +129,59 @@ impl Group {
     }
 }
 
+/// How a `[from, to)` range selects rows.
+struct Span {
+    /// WHERE condition on `?2` (from) and `?3` (to).
+    filter: &'static str,
+    /// The time a row is compared by, for conditions on aggregates.
+    at: &'static str,
+    from: i64,
+    to: i64,
+}
+
+impl Span {
+    /// A range from one New Year to the next is a calendar year: it selects by the stored local
+    /// time (like [`years`]), so a play stays in its year after travelling. Other ranges are
+    /// relative to now and compare UTC.
+    fn new(from: i64, to: i64) -> Self {
+        match (new_year_at(from), new_year_at(to)) {
+            (Some((year, start)), Some((next, end))) if next == year + 1 => Span {
+                // The first condition is one day wider and only lets the index narrow the rows.
+                filter: "started_at >= ?2 - 86400000 AND started_at < ?3 + 86400000
+                         AND (started_at / 1000 + tz_offset_min * 60) * 1000 >= ?2
+                         AND (started_at / 1000 + tz_offset_min * 60) * 1000 < ?3",
+                at: "(started_at / 1000 + tz_offset_min * 60) * 1000",
+                from: start,
+                to: end,
+            },
+            _ => Span {
+                filter: "started_at >= ?2 AND started_at < ?3",
+                at: "started_at",
+                from,
+                to,
+            },
+        }
+    }
+}
+
+/// If `bound` is local midnight of a New Year in some time zone (UTC-12 to UTC+14): that year and
+/// its midnight as if local time were UTC.
+fn new_year_at(bound: i64) -> Option<(i64, i64)> {
+    const HOUR_MS: i64 = 3_600_000;
+    // Time zones are whole quarter hours.
+    if bound % (HOUR_MS / 4) != 0 {
+        return None;
+    }
+    (1970..3000).find_map(|year: i64| {
+        let leap_days = (year - 1969) / 4 - (year - 1901) / 100 + (year - 1601) / 400;
+        let midnight = (365 * (year - 1970) + leap_days) * DAY_MS;
+        let offset = midnight.checked_sub(bound)?;
+        (-12 * HOUR_MS..=14 * HOUR_MS)
+            .contains(&offset)
+            .then_some((year, midnight))
+    })
+}
+
 /// A SQL fragment appended to the WHERE clause of [`top_groups`] (it can use ?1 server, ?2 from,
 /// ?3 to) and one appended after GROUP BY (HAVING).
 #[derive(Default)]
@@ -165,12 +219,18 @@ fn top_groups(
 ) -> rusqlite::Result<Vec<StatRow>> {
     let (key, key_filter) = group.key();
     let (id, title) = group.id_title();
+    let Span {
+        filter: in_range,
+        from,
+        to,
+        ..
+    } = Span::new(from, to);
     // Plays of a group: counted rows only; groups with only skips are not "top" anything.
     let sql = format!(
         "SELECT {id}, {title}, artist, artist_id, album, album_id, genre, cover,
                 SUM(counted) AS plays, SUM(played_ms) AS ms, MAX(started_at) AS last
          FROM play_history
-         WHERE server_id = ?1 AND started_at >= ?2 AND started_at < ?3 AND {key_filter} {filter}
+         WHERE server_id = ?1 AND {in_range} AND {key_filter} {filter}
          GROUP BY {key}
          HAVING SUM(counted) >= 1 {having}
          ORDER BY plays DESC, ms DESC, {key}
@@ -254,11 +314,16 @@ pub fn summary(
     to: i64,
     top_limit: i64,
 ) -> rusqlite::Result<Summary> {
+    let span = Span::new(from, to);
+    let in_range = span.filter;
     let (played_ms, plays, skips, distinct_tracks) = conn.query_row(
-        "SELECT COALESCE(SUM(played_ms), 0), COALESCE(SUM(counted), 0), COALESCE(SUM(skipped), 0),
-                COUNT(DISTINCT CASE WHEN counted = 1 THEN track_id END)
-         FROM play_history WHERE server_id = ?1 AND started_at >= ?2 AND started_at < ?3",
-        params![server_id, from, to],
+        &format!(
+            "SELECT COALESCE(SUM(played_ms), 0), COALESCE(SUM(counted), 0),
+                    COALESCE(SUM(skipped), 0),
+                    COUNT(DISTINCT CASE WHEN counted = 1 THEN track_id END)
+             FROM play_history WHERE server_id = ?1 AND {in_range}"
+        ),
+        params![server_id, span.from, span.to],
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
     )?;
 
@@ -274,11 +339,11 @@ pub fn summary(
             "SELECT CAST(strftime('%w', {LOCAL_SECS}, 'unixepoch') AS INTEGER),
                     CAST(strftime('%H', {LOCAL_SECS}, 'unixepoch') AS INTEGER),
                     SUM(played_ms)
-             FROM play_history WHERE server_id = ?1 AND started_at >= ?2 AND started_at < ?3
+             FROM play_history WHERE server_id = ?1 AND {in_range}
              GROUP BY 1, 2"
         );
         let mut stmt = conn.prepare(&sql)?;
-        let rows = stmt.query_map(params![server_id, from, to], |r| {
+        let rows = stmt.query_map(params![server_id, span.from, span.to], |r| {
             Ok((
                 r.get::<_, i64>(0)?,
                 r.get::<_, i64>(1)?,
@@ -302,11 +367,11 @@ pub fn summary(
         // Floor division, as in listening_days.
         let sql = format!(
             "SELECT ({LOCAL_SECS} - (({LOCAL_SECS} % 86400) + 86400) % 86400) / 86400 AS day, SUM(played_ms)
-             FROM play_history WHERE server_id = ?1 AND started_at >= ?2 AND started_at < ?3
+             FROM play_history WHERE server_id = ?1 AND {in_range}
              GROUP BY day ORDER BY day"
         );
         let mut stmt = conn.prepare(&sql)?;
-        stmt.query_map(params![server_id, from, to], |r| {
+        stmt.query_map(params![server_id, span.from, span.to], |r| {
             Ok(DayStat {
                 day: r.get(0)?,
                 played_ms: r.get(1)?,
@@ -318,11 +383,11 @@ pub fn summary(
     let months = {
         let sql = format!(
             "SELECT strftime('%Y-%m', {LOCAL_SECS}, 'unixepoch') AS month, SUM(played_ms), SUM(counted)
-             FROM play_history WHERE server_id = ?1 AND started_at >= ?2 AND started_at < ?3
+             FROM play_history WHERE server_id = ?1 AND {in_range}
              GROUP BY month ORDER BY month"
         );
         let mut stmt = conn.prepare(&sql)?;
-        stmt.query_map(params![server_id, from, to], |r| {
+        stmt.query_map(params![server_id, span.from, span.to], |r| {
             Ok(MonthStat {
                 month: r.get(0)?,
                 played_ms: r.get(1)?,
@@ -357,15 +422,17 @@ fn listening_days(
     from: i64,
     to: i64,
 ) -> rusqlite::Result<Vec<i64>> {
+    let span = Span::new(from, to);
+    let in_range = span.filter;
     // Floor division (SQLite's `/` truncates) so days before 1970 stay correct too.
     let sql = format!(
         "SELECT DISTINCT ({LOCAL_SECS} - (({LOCAL_SECS} % 86400) + 86400) % 86400) / 86400 AS day
          FROM play_history
-         WHERE server_id = ?1 AND started_at >= ?2 AND started_at < ?3 AND counted = 1
+         WHERE server_id = ?1 AND {in_range} AND counted = 1
          ORDER BY day"
     );
     let mut stmt = conn.prepare(&sql)?;
-    stmt.query_map(params![server_id, from, to], |r| r.get(0))?
+    stmt.query_map(params![server_id, span.from, span.to], |r| r.get(0))?
         .collect()
 }
 
@@ -403,19 +470,25 @@ fn discoveries(
     top_limit: i64,
 ) -> rusqlite::Result<Discoveries> {
     // Tracks / artists whose very first play (any time) falls into the range.
-    let new_tracks = "SELECT track_id FROM play_history WHERE server_id = ?1 AND counted = 1
-                      GROUP BY track_id HAVING MIN(started_at) >= ?2 AND MIN(started_at) < ?3";
+    let span = Span::new(from, to);
+    let at = span.at;
+    let new_tracks = format!(
+        "SELECT track_id FROM play_history WHERE server_id = ?1 AND counted = 1
+         GROUP BY track_id HAVING MIN({at}) >= ?2 AND MIN({at}) < ?3"
+    );
     let tracks: i64 = conn.query_row(
         &format!("SELECT COUNT(*) FROM ({new_tracks})"),
-        params![server_id, from, to],
+        params![server_id, span.from, span.to],
         |r| r.get(0),
     )?;
     let artists: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM (
-           SELECT 1 FROM play_history WHERE server_id = ?1 AND counted = 1 AND artist <> ''
-           GROUP BY COALESCE(artist_id, artist)
-           HAVING MIN(started_at) >= ?2 AND MIN(started_at) < ?3)",
-        params![server_id, from, to],
+        &format!(
+            "SELECT COUNT(*) FROM (
+               SELECT 1 FROM play_history WHERE server_id = ?1 AND counted = 1 AND artist <> ''
+               GROUP BY COALESCE(artist_id, artist)
+               HAVING MIN({at}) >= ?2 AND MIN({at}) < ?3)"
+        ),
+        params![server_id, span.from, span.to],
         |r| r.get(0),
     )?;
     let extra = Extra {
@@ -997,6 +1070,54 @@ mod tests {
             .unwrap();
         assert_eq!(rows[0].title, "Renamed");
         assert_eq!(rows[0].plays, 2);
+    }
+
+    #[test]
+    fn a_year_range_holds_what_was_played_in_that_year_locally() {
+        let db = db();
+        // New Year 00:30 at UTC+9, viewed from UTC+1: the bounds are local midnights there.
+        let (y2026, y2027) = db
+            .with(|c| {
+                add(
+                    c,
+                    &P {
+                        tz: 540,
+                        ..p("t", utc(2026, 12, 31, 15, 30))
+                    },
+                );
+                let year = |y: i64| {
+                    summary(
+                        c,
+                        SERVER,
+                        utc(y - 1, 12, 31, 23, 0),
+                        utc(y, 12, 31, 23, 0),
+                        10,
+                    )
+                };
+                Ok((year(2026)?, year(2027)?))
+            })
+            .unwrap();
+        assert_eq!(y2026.plays, 0);
+        assert!(y2026.months.is_empty() && y2026.top_tracks.is_empty());
+        assert_eq!(y2027.plays, 1);
+        assert_eq!(y2027.months[0].month, "2027-01");
+        assert_eq!(y2027.discoveries.tracks, 1);
+        assert_eq!(y2027.active_days, 1);
+    }
+
+    #[test]
+    fn only_new_year_midnights_bound_a_calendar_year() {
+        assert_eq!(
+            new_year_at(utc(2026, 12, 31, 10, 0)).map(|n| n.0),
+            Some(2027)
+        );
+        assert_eq!(new_year_at(utc(2027, 1, 1, 12, 0)).map(|n| n.0), Some(2027));
+        assert_eq!(
+            new_year_at(utc(2027, 1, 1, 0, 0)),
+            Some((2027, utc(2027, 1, 1, 0, 0)))
+        );
+        assert_eq!(new_year_at(utc(2026, 7, 1, 0, 0)), None);
+        assert_eq!(new_year_at(i64::MAX), None);
     }
 
     #[test]

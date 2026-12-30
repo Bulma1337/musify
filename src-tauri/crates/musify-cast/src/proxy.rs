@@ -14,7 +14,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use musify_audio::source::{BlockingClient, build_http_client, describe_reqwest, is_document_type};
 use parking_lot::Mutex;
@@ -26,6 +26,8 @@ const MAX_HEAD: usize = 16 * 1024;
 /// Renderers open one or two connections at a time; anything beyond this is refused.
 const MAX_CONNECTIONS: usize = 16;
 const IO_TIMEOUT: Duration = Duration::from_secs(30);
+/// Longest wait between attempts while a renderer is not reading the body.
+const STALL_POLL: Duration = Duration::from_millis(100);
 const CHUNK: usize = 64 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -62,6 +64,8 @@ struct Shared {
     stop: AtomicBool,
     gate: Arc<NetGate>,
     generation: u64,
+    /// A body that stalls this long is given up if its URL was revoked meanwhile.
+    stall_timeout: Duration,
     connections: AtomicUsize,
     /// Blocking clients, verifying (`[0]`) and accepting any certificate (`[1]`), built on first use.
     clients: Mutex<[Option<BlockingClient>; 2]>,
@@ -73,6 +77,11 @@ impl Shared {
         self.stop.load(Ordering::SeqCst)
             || !self.gate.is_open()
             || self.gate.generation() != self.generation
+    }
+
+    /// Whether the URL with this request path is still valid.
+    fn published(&self, path: &str) -> bool {
+        parse_path(path).is_some_and(|(_, token)| self.entries.lock().contains_key(token))
     }
 
     fn client(&self, insecure: bool) -> Result<BlockingClient, String> {
@@ -97,6 +106,15 @@ impl Proxy {
     /// Listens on `bind_ip` (the interface that reaches the renderer) at a free port. Only
     /// `allowed_peer` may fetch.
     pub fn start(gate: Arc<NetGate>, bind_ip: IpAddr, allowed_peer: IpAddr) -> io::Result<Proxy> {
+        Self::start_with(gate, bind_ip, allowed_peer, IO_TIMEOUT)
+    }
+
+    fn start_with(
+        gate: Arc<NetGate>,
+        bind_ip: IpAddr,
+        allowed_peer: IpAddr,
+        stall_timeout: Duration,
+    ) -> io::Result<Proxy> {
         let generation = gate.generation();
         let listener = gate.tcp_listener(SocketAddr::new(bind_ip, 0))?;
         let addr = listener.local_addr()?;
@@ -106,6 +124,7 @@ impl Proxy {
             stop: AtomicBool::new(false),
             gate,
             generation,
+            stall_timeout,
             connections: AtomicUsize::new(0),
             clients: Mutex::new([None, None]),
         });
@@ -163,9 +182,11 @@ impl Drop for Proxy {
     fn drop(&mut self) {
         self.shared.stop.store(true, Ordering::SeqCst);
         self.shared.entries.lock().clear();
-        // Wake the blocking accept so the thread sees the stop flag.
-        let _ = TcpStream::connect_timeout(&self.addr, Duration::from_millis(500));
-        if let Some(accept) = self.accept.take() {
+        // Wake the blocking accept so the thread sees the stop flag. If that fails (the local
+        // address is gone after a network change), leave the thread behind instead of waiting.
+        if TcpStream::connect_timeout(&self.addr, Duration::from_millis(500)).is_ok()
+            && let Some(accept) = self.accept.take()
+        {
             let _ = accept.join();
         }
     }
@@ -499,7 +520,7 @@ fn serve_file(
         return stream.flush();
     }
     file.seek(SeekFrom::Start(start))?;
-    pump(&mut file.take(count), stream, false, shared)
+    pump(&mut file.take(count), stream, false, &request.path, shared)
 }
 
 fn serve_http(
@@ -594,7 +615,7 @@ fn serve_http(
     if head_only {
         return stream.flush();
     }
-    pump(&mut response, stream, chunked, shared)
+    pump(&mut response, stream, chunked, &request.path, shared)
 }
 
 /// Copies the body, stopping as soon as the proxy stops (session ended, network speakers off).
@@ -602,8 +623,12 @@ fn pump(
     from: &mut impl Read,
     to: &mut TcpStream,
     chunked: bool,
+    path: &str,
     shared: &Shared,
 ) -> io::Result<()> {
+    // A paused renderer stops reading for as long as the pause lasts. Non-blocking, so that is no
+    // error: after a send timeout the socket could not be used again (on Windows).
+    to.set_nonblocking(true)?;
     let mut buf = vec![0u8; CHUNK];
     loop {
         if shared.stopped() {
@@ -616,17 +641,45 @@ fn pump(
             Err(e) => return Err(e),
         };
         if chunked {
-            write!(to, "{n:x}\r\n")?;
-            to.write_all(&buf[..n])?;
-            to.write_all(b"\r\n")?;
+            send_body(to, format!("{n:x}\r\n").as_bytes(), path, shared)?;
+            send_body(to, &buf[..n], path, shared)?;
+            send_body(to, b"\r\n", path, shared)?;
         } else {
-            to.write_all(&buf[..n])?;
+            send_body(to, &buf[..n], path, shared)?;
         }
     }
     if chunked {
-        to.write_all(b"0\r\n\r\n")?;
+        send_body(to, b"0\r\n\r\n", path, shared)?;
     }
     to.flush()
+}
+
+/// `write_all` for the non-blocking body. While the renderer isn't reading, it waits for as long as
+/// the URL stays valid; the connection of a revoked one is given up after the stall timeout.
+fn send_body(to: &mut TcpStream, mut data: &[u8], path: &str, shared: &Shared) -> io::Result<()> {
+    let mut stalled_since = None;
+    while !data.is_empty() {
+        if shared.stopped() {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        match to.write(data) {
+            Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+            Ok(n) => {
+                data = &data[n..];
+                stalled_since = None;
+            }
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                let stalled = stalled_since.get_or_insert_with(Instant::now).elapsed();
+                if stalled >= shared.stall_timeout && !shared.published(path) {
+                    return Err(io::ErrorKind::TimedOut.into());
+                }
+                std::thread::sleep(stalled.clamp(Duration::from_millis(2), STALL_POLL));
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -719,6 +772,73 @@ mod tests {
         assert_eq!(forwardable_range(Some("bytes=a-b")), None);
         assert_eq!(forwardable_range(Some("bytes=-")), None);
         assert_eq!(forwardable_range(Some("bytes=0-\r\nX-Evil: 1")), None);
+    }
+
+    const BIG: usize = 32 * 1024 * 1024;
+
+    fn localhost_proxy(stall_timeout: Duration) -> Proxy {
+        let gate = Arc::new(NetGate::new());
+        gate.set_open(true);
+        let localhost: IpAddr = "127.0.0.1".parse().unwrap();
+        Proxy::start_with(gate, localhost, localhost, stall_timeout).unwrap()
+    }
+
+    /// Fetches a big file like a paused renderer: reads the start, runs `during_pause`, waits well
+    /// past the stall timeout and reads the rest. Returns how many body bytes arrived.
+    fn read_with_a_pause(during_pause: impl FnOnce(&Proxy)) -> usize {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("track.flac");
+        std::fs::write(&path, vec![7u8; BIG]).unwrap();
+        let proxy = localhost_proxy(Duration::from_millis(200));
+        let url = proxy
+            .register(
+                ResourceKind::Media,
+                ProxyResource {
+                    source: ProxySource::File(path),
+                    content_type: "audio/flac".into(),
+                    dlna_features: None,
+                },
+            )
+            .unwrap();
+        let mut stream = TcpStream::connect(proxy.local_addr()).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let request_path = &url[url.find("/m/").unwrap()..];
+        write!(stream, "GET {request_path} HTTP/1.1\r\n\r\n").unwrap();
+        let mut raw = vec![0u8; 1024];
+        stream.read_exact(&mut raw).unwrap();
+        during_pause(&proxy);
+        std::thread::sleep(Duration::from_millis(1500));
+        let _ = stream.read_to_end(&mut raw);
+        let head = raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+        raw.len() - head
+    }
+
+    #[test]
+    fn a_paused_renderer_gets_the_rest_later() {
+        assert_eq!(read_with_a_pause(|_| {}), BIG);
+    }
+
+    #[test]
+    fn a_stalled_connection_ends_once_its_url_is_revoked() {
+        assert!(read_with_a_pause(|proxy| proxy.retain(&[])) < BIG);
+    }
+
+    #[test]
+    fn dropping_does_not_wait_for_an_accept_it_cannot_wake() {
+        let mut proxy = localhost_proxy(IO_TIMEOUT);
+        let real = proxy.addr;
+        // As after a network change: nothing answers at the address the proxy was bound to.
+        proxy.addr = TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap();
+        let started = Instant::now();
+        drop(proxy);
+        assert!(started.elapsed() < Duration::from_secs(2));
+        // Lets the thread that was left behind finish.
+        let _ = TcpStream::connect(real);
     }
 
     #[test]

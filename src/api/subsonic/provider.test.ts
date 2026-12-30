@@ -311,7 +311,8 @@ describe("lyrics", () => {
     expect(lastCall().params.has("enhanced")).toBe(false);
     expect(lyrics).toEqual({
       synced: true,
-      offsetMs: -250,
+      // The server's -250 means "250 ms later".
+      offsetMs: 250,
       source: "server",
       lines: [
         { startMs: 1000, text: "one" },

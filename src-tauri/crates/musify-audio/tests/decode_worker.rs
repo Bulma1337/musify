@@ -3,12 +3,13 @@
 
 mod decode_support;
 
+use std::io::{Cursor, Read, Seek, SeekFrom};
 use std::time::{Duration, Instant};
 
-use crossbeam_channel::{Receiver, RecvTimeoutError, unbounded};
+use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, unbounded};
 use decode_support::*;
 use musify_audio::decode::{Conformer, TrackWorker, TrackWorkerConfig, WorkerEvent};
-use musify_audio::source::{OpenedSource, SourceError};
+use musify_audio::source::{ByteSource, OpenedSource, SourceError};
 
 fn opener(
     name: &'static str,
@@ -179,6 +180,84 @@ fn source_that_already_starts_later() {
         "{:?}",
         evs[0]
     );
+}
+
+#[test]
+fn restarted_stream_reports_the_whole_track_length() {
+    // A transcode restarted at 150 s only carries the rest (here 1.5 s) of the track.
+    let (_, evs) = run("gapless_full.flac", 150_000, 150_000, 48000, 8192);
+    match &evs[0] {
+        WorkerEvent::Ready { info, .. } => {
+            assert_eq!(info.duration_ms, Some(151_500));
+            assert_eq!(info.n_frames, Some(150 * 44_100 + 66_150));
+        }
+        other => panic!("unexpected event {other:?}"),
+    }
+}
+
+/// A forward-only stream that turns into a trickle after 64 KiB (a slow transcode).
+struct Trickle {
+    data: Cursor<Vec<u8>>,
+    slow: Sender<()>,
+}
+
+impl Read for Trickle {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.data.position() < 64 * 1024 {
+            return self.data.read(buf);
+        }
+        let _ = self.slow.send(());
+        std::thread::sleep(Duration::from_millis(5));
+        let n = buf.len().min(16);
+        self.data.read(&mut buf[..n])
+    }
+}
+
+impl Seek for Trickle {
+    fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
+        self.data.seek(pos)
+    }
+}
+
+impl ByteSource for Trickle {
+    fn byte_len(&self) -> Option<u64> {
+        Some(self.data.get_ref().len() as u64)
+    }
+
+    fn is_seekable(&self) -> bool {
+        false
+    }
+}
+
+#[test]
+fn drop_stops_a_worker_that_is_still_seeking_forward() {
+    // 10 s of audio and a start at 9 s: reaching it through the trickle would take minutes.
+    let data = Cursor::new(wav_bytes(44_100, 2, 441_000));
+    let (slow, slow_rx) = unbounded();
+    let (tx, rx) = unbounded();
+    let cfg = TrackWorkerConfig {
+        dst_rate: 48000,
+        ring_frames: 256,
+        start_ms: 9000,
+    };
+    let (worker, _ring) = TrackWorker::spawn(
+        "f".into(),
+        Box::new(move || {
+            Ok(OpenedSource {
+                source: Box::new(Trickle { data, slow }),
+                starts_at_ms: 0,
+            })
+        }),
+        Some("wav".into()),
+        cfg,
+        tx,
+    );
+    slow_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    drop(worker);
+    match rx.recv_timeout(Duration::from_secs(2)) {
+        Err(RecvTimeoutError::Disconnected) => {}
+        other => panic!("worker kept reading: {other:?}"),
+    }
 }
 
 #[test]

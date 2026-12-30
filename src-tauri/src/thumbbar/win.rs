@@ -14,14 +14,12 @@ use windows::Win32::System::Com::{
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
 use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
 use windows::Win32::UI::Shell::{
-    DefSubclassProc, ITaskbarList3, RemoveWindowSubclass, SetWindowSubclass, TaskbarList,
-    THB_FLAGS, THB_ICON, THB_TOOLTIP, THBF_DISABLED, THBF_ENABLED, THBF_HIDDEN, THBN_CLICKED,
-    THUMBBUTTON,
+    DefSubclassProc, ITaskbarList3, RemoveWindowSubclass, SetWindowSubclass, THB_FLAGS, THB_ICON,
+    THB_TOOLTIP, THBF_DISABLED, THBF_ENABLED, THBF_HIDDEN, THBN_CLICKED, THUMBBUTTON, TaskbarList,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     ChangeWindowMessageFilterEx, CreateIcon, DestroyIcon, HICON, IsWindowVisible, MSGFLT_ALLOW,
-    RegisterWindowMessageW, SM_CXSMICON, WM_COMMAND, WM_DPICHANGED, WM_NCDESTROY,
-    WM_SETTINGCHANGE,
+    RegisterWindowMessageW, SM_CXSMICON, WM_COMMAND, WM_DPICHANGED, WM_NCDESTROY, WM_SETTINGCHANGE,
 };
 use windows::core::w;
 
@@ -220,8 +218,9 @@ fn install(hwnd: HWND) {
 /// The window has a new taskbar button (first shown, back from the tray, Explorer restarted).
 fn button_created() {
     // SAFETY: COM is initialized on this thread (see `install`).
-    let taskbar = unsafe { CoCreateInstance::<_, ITaskbarList3>(&TaskbarList, None, CLSCTX_INPROC_SERVER) }
-        .and_then(|taskbar| unsafe { taskbar.HrInit() }.map(|()| taskbar));
+    let taskbar =
+        unsafe { CoCreateInstance::<_, ITaskbarList3>(&TaskbarList, None, CLSCTX_INPROC_SERVER) }
+            .and_then(|taskbar| unsafe { taskbar.HrInit() }.map(|()| taskbar));
     let taskbar = match taskbar {
         Ok(taskbar) => Some(taskbar),
         Err(e) => {
@@ -296,7 +295,12 @@ unsafe extern "system" fn subclass_proc(
         WM_COMMAND if (wparam.0 >> 16) & 0xFFFF == THBN_CLICKED as usize => {
             if let Some(button) = Button::from_id((wparam.0 & 0xFFFF) as u32) {
                 if let Some(app) = APP.get() {
-                    let _ = app.emit(CLICK_EVENT, Click { button: button.name() });
+                    let _ = app.emit(
+                        CLICK_EVENT,
+                        Click {
+                            button: button.name(),
+                        },
+                    );
                 }
                 // Handled here, so menu handlers further down never mistake it for a menu id.
                 return LRESULT(0);

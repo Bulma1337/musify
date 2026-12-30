@@ -57,6 +57,10 @@ pub struct ServerConfig {
     /// Announce this Content-Length on 200 responses instead of the real one (estimated length).
     pub announce_len: Option<u64>,
     pub content_type: String,
+    /// Sent as `ETag`; a `Range` request whose `If-Range` differs gets the whole file (200).
+    pub etag: Option<String>,
+    /// Served instead of the data from the second request on (another transcode of a track).
+    pub later: Option<Vec<u8>>,
 }
 
 impl Default for ServerConfig {
@@ -69,6 +73,8 @@ impl Default for ServerConfig {
             fail_first: 0,
             announce_len: None,
             content_type: "application/octet-stream".into(),
+            etag: None,
+            later: None,
         }
     }
 }
@@ -139,15 +145,18 @@ fn handle(
     reader.read_line(&mut line)?;
     let target = line.split_whitespace().nth(1).unwrap_or("").to_owned();
     let mut range = None;
+    let mut if_range = None;
     loop {
         let mut h = String::new();
         if reader.read_line(&mut h)? == 0 || h == "\r\n" || h == "\n" {
             break;
         }
-        if let Some((k, v)) = h.split_once(':')
-            && k.trim().eq_ignore_ascii_case("range")
-        {
-            range = Some(v.trim().to_owned());
+        if let Some((k, v)) = h.split_once(':') {
+            if k.trim().eq_ignore_ascii_case("range") {
+                range = Some(v.trim().to_owned());
+            } else if k.trim().eq_ignore_ascii_case("if-range") {
+                if_range = Some(v.trim().to_owned());
+            }
         }
     }
     let n = requests.fetch_add(1, Ordering::SeqCst);
@@ -162,9 +171,14 @@ fn handle(
         return Ok(());
     }
 
+    let data = match &cfg.later {
+        Some(later) if n > 0 => later.as_slice(),
+        _ => data,
+    };
     let len = data.len() as u64;
     let parsed = range
         .as_deref()
+        .filter(|_| if_range.is_none() || if_range == cfg.etag)
         .and_then(|r| r.strip_prefix("bytes="))
         .and_then(|r| {
             let (a, b) = r.split_once('-')?;
@@ -198,6 +212,9 @@ fn handle(
     };
     if cfg.ranges {
         head.push_str("Accept-Ranges: bytes\r\n");
+    }
+    if let Some(etag) = &cfg.etag {
+        head.push_str(&format!("ETag: {etag}\r\n"));
     }
     if cfg.content_length {
         let announced = if start == 0 && end == len {

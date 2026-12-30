@@ -1,5 +1,6 @@
 //! The per-track decoding thread behind [`super::TrackWorker`].
 
+use std::io::{self, Read, Seek, SeekFrom};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -11,7 +12,7 @@ use parking_lot::Mutex;
 
 use super::{Conformer, DecodeError, Decoder, TrackWorkerConfig, WorkerEvent};
 use crate::api::TrackId;
-use crate::source::{OpenedSource, SourceError};
+use crate::source::{ByteSource, OpenedSource, SourceError};
 
 /// How long the worker sleeps when the ring is full (it is also woken by `stop`).
 const FULL_WAIT: Duration = Duration::from_millis(3);
@@ -36,6 +37,39 @@ impl Control {
 
     pub(crate) fn is_running(&self) -> bool {
         self.running.load(Ordering::Acquire)
+    }
+}
+
+/// The track's source as the decoder sees it. Reads fail once the worker is stopped, so that
+/// probing, seeking and discarding forward end at the next read instead of running to their target.
+struct Cancellable {
+    inner: Box<dyn ByteSource>,
+    control: Arc<Control>,
+}
+
+impl Read for Cancellable {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.control.stopped() {
+            // Not `ErrorKind::Interrupted`: readers retry that one.
+            return Err(io::Error::other("decode worker stopped"));
+        }
+        self.inner.read(buf)
+    }
+}
+
+impl Seek for Cancellable {
+    fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+        self.inner.seek(pos)
+    }
+}
+
+impl ByteSource for Cancellable {
+    fn byte_len(&self) -> Option<u64> {
+        self.inner.byte_len()
+    }
+
+    fn is_seekable(&self) -> bool {
+        self.inner.is_seekable()
     }
 }
 
@@ -115,7 +149,7 @@ pub(crate) fn spawn(
 
 struct Job<'a> {
     id: TrackId,
-    control: &'a Control,
+    control: &'a Arc<Control>,
     events: &'a Sender<WorkerEvent>,
     producer: rtrb::Producer<f64>,
 }
@@ -134,7 +168,11 @@ impl Job<'_> {
         if self.cancelled() {
             return Ok(());
         }
-        let mut decoder = Decoder::open(opened.source, hint)?;
+        let source = Box::new(Cancellable {
+            inner: opened.source,
+            control: self.control.clone(),
+        });
+        let mut decoder = Decoder::open(source, hint)?;
         let src_rate = decoder.sample_rate();
         let dst_rate = config.dst_rate.max(1);
         let base_ms = opened.starts_at_ms;
@@ -151,7 +189,12 @@ impl Job<'_> {
         let start_frame = base_frames + rescale(src_pos, src_rate, dst_rate);
 
         let mut conformer = Conformer::with_layout(src_rate, decoder.channel_layout(), dst_rate);
-        let info = decoder.info().clone();
+        let mut info = decoder.info().clone();
+        // A time-offset restart only carries the rest of the track; the engine wants all of it.
+        info.duration_ms = info.duration_ms.map(|ms| ms + base_ms);
+        info.n_frames = info
+            .n_frames
+            .map(|n| n + (u128::from(base_ms) * u128::from(src_rate) / 1000) as u64);
         let mut ready = Some(WorkerEvent::Ready {
             id: self.id.clone(),
             info,

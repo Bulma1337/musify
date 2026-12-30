@@ -9,6 +9,7 @@
 //! complete 0
 //! access 1760000000000   (unix ms)
 //! ranges 0-524288 4000000-4194304
+//! validator "5f3a-61b2"  (only when the server sent an ETag or Last-Modified)
 //! end
 //! ```
 //!
@@ -29,6 +30,7 @@ pub(crate) struct Meta {
     pub complete: bool,
     pub last_access: u64,
     pub ranges: RangeSet,
+    pub validator: Option<String>,
 }
 
 impl Meta {
@@ -55,7 +57,11 @@ impl Meta {
         for (a, b) in self.ranges.ranges() {
             s.push_str(&format!(" {a}-{b}"));
         }
-        s.push_str("\nend\n");
+        s.push('\n');
+        if let Some(v) = &self.validator {
+            s.push_str(&format!("validator {v}\n"));
+        }
+        s.push_str("end\n");
         s
     }
 
@@ -69,7 +75,8 @@ impl Meta {
         meta.total_len = if total == "?" {
             None
         } else {
-            Some(total.parse().ok()?)
+            // There are no empty tracks: older versions could cache an empty answer as one.
+            Some(total.parse::<u64>().ok().filter(|t| *t > 0)?)
         };
         meta.seekable = match lines.next()?.strip_prefix("seekable ")? {
             "1" => Some(true),
@@ -99,7 +106,12 @@ impl Meta {
             prev_end = b;
             meta.ranges.insert(a, b);
         }
-        if lines.next()? != "end" {
+        let mut line = lines.next()?;
+        if let Some(v) = line.strip_prefix("validator ") {
+            meta.validator = Some(v.to_owned());
+            line = lines.next()?;
+        }
+        if line != "end" {
             return None;
         }
         if meta.complete {
@@ -140,9 +152,12 @@ mod tests {
             complete: false,
             last_access: 42,
             ranges: RangeSet::new(),
+            validator: None,
         };
         m.ranges.insert(0, 100);
         m.ranges.insert(900, 1000);
+        assert_eq!(Meta::parse(&m.serialize()), Some(m.clone()));
+        m.validator = Some("Tue, 15 Nov 1994 12:45:26 GMT".into());
         assert_eq!(Meta::parse(&m.serialize()), Some(m.clone()));
         m.total_len = None;
         m.seekable = None;
@@ -159,6 +174,7 @@ mod tests {
             complete: true,
             last_access: 1,
             ranges: RangeSet::new(),
+            validator: None,
         };
         m.ranges.insert(0, 10);
         let s = m.serialize();
@@ -174,6 +190,11 @@ mod tests {
         let bad = s
             .replace("ranges 0-10", "ranges 0-20")
             .replace("complete 1", "complete 0");
+        assert!(Meta::parse(&bad).is_none());
+        // A zero-length entry.
+        let bad = s
+            .replace("total 10", "total 0")
+            .replace("ranges 0-10", "ranges");
         assert!(Meta::parse(&bad).is_none());
     }
 }

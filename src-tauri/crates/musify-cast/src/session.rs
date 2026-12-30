@@ -25,6 +25,8 @@ use crate::upnp::protocol_info_for;
 pub const TICK: Duration = Duration::from_millis(250);
 /// Devices pass through stopped/paused states while loading or seeking; those are ignored this long.
 const SETTLE: Duration = Duration::from_secs(4);
+/// A device still stopped this long after the settle time never started the track (12 s in all).
+const START_GRACE: Duration = Duration::from_secs(8);
 /// Polls right after a load or seek, to pick up the new state quickly.
 const FAST_POLL: Duration = Duration::from_millis(500);
 /// A track that stops within this distance of its end has finished.
@@ -578,6 +580,21 @@ impl SessionCore {
                     self.after_track(now);
                     Ok(())
                 }
+                RendererError::Connection(message) => {
+                    // The session has no track now: say so, so the player loads it again on the
+                    // next play, and stop a device that got it anyway (only the answer was lost).
+                    self.emit(EngineEvent::Error {
+                        id: Some(id),
+                        kind: ErrorKind::Network,
+                        message: message.clone(),
+                        recoverable: false,
+                    });
+                    let _ = self.renderer.stop();
+                    self.want_playing = false;
+                    self.host.retain(&[]);
+                    self.emit_state(PlaybackState::Stopped);
+                    Err(RendererError::Connection(message))
+                }
                 other => Err(other),
             };
         }
@@ -826,20 +843,18 @@ impl SessionCore {
             TransportState::Failed => {
                 if current.seen_playing || settled {
                     current.halt(now);
-                    let id = Some(current.media.track.id.clone());
-                    self.emit(EngineEvent::Error {
-                        id,
-                        kind: ErrorKind::Decode,
-                        message: "the device could not play the track".into(),
-                        recoverable: false,
-                    });
-                    self.finish_current(now, false);
-                    self.after_track(now);
+                    self.fail_current(now);
                 }
             }
             TransportState::Stopped => {
                 current.halt(now);
-                if settled && current.seen_playing && self.want_playing {
+                if !current.seen_playing
+                    && self.want_playing
+                    && now >= current.settle_until + START_GRACE
+                {
+                    // Accepted, but never started (it can't decode or couldn't fetch the track).
+                    self.fail_current(now);
+                } else if settled && current.seen_playing && self.want_playing {
                     let near_end = current
                         .duration_ms
                         .is_none_or(|d| current.position_ms + END_SLACK_MS >= d);
@@ -854,6 +869,19 @@ impl SessionCore {
                 }
             }
         }
+    }
+
+    /// The device can't play the current track: report it and continue like the engine does.
+    fn fail_current(&mut self, now: Instant) {
+        let id = self.current_id();
+        self.emit(EngineEvent::Error {
+            id,
+            kind: ErrorKind::Decode,
+            message: "the device could not play the track".into(),
+            recoverable: false,
+        });
+        self.finish_current(now, false);
+        self.after_track(now);
     }
 
     /// The device went on to the preloaded track by itself (gapless).

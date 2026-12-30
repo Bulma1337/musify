@@ -5,7 +5,7 @@
 
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use musify_audio::source::{
@@ -101,6 +101,38 @@ fn parse_content_range(value: &str) -> Option<(u64, Option<u64>)> {
     Some((start.trim().parse().ok()?, total))
 }
 
+/// The file next to a partial download that notes which server file it was started from: the
+/// validator (`ETag` or `Last-Modified`) on the first line, the total size on the second.
+fn resume_note(part: &Path) -> PathBuf {
+    part.with_extension("resume")
+}
+
+/// Deletes a partial file and its note.
+pub fn remove_part(part: &Path) {
+    let _ = fs::remove_file(part);
+    let _ = fs::remove_file(resume_note(part));
+}
+
+/// What tells two versions of a file apart. Weak `ETag`s must not go into `If-Range`.
+fn validator(resp: &BlockingResponse) -> Option<String> {
+    header(resp, "etag")
+        .filter(|e| !e.starts_with("W/"))
+        .or_else(|| header(resp, "last-modified"))
+}
+
+/// Subsonic's `estimateContentLength` makes the server announce a guessed size for a transcoded
+/// file, which cuts a download short or fails it. Without it the body ends where the file does.
+fn without_length_estimate(url: &str) -> String {
+    let Some((base, query)) = url.split_once('?') else {
+        return url.to_string();
+    };
+    let kept: Vec<&str> = query
+        .split('&')
+        .filter(|p| !p.starts_with("estimateContentLength="))
+        .collect();
+    format!("{base}?{}", kept.join("&"))
+}
+
 /// Downloads `source` into `part`. A non-empty `part` is continued when the server honors `Range`;
 /// a plain `200` answer restarts the file. `progress(done, total)` is called as data arrives.
 ///
@@ -113,7 +145,17 @@ pub fn fetch_to_part(
     progress: &mut dyn FnMut(u64, Option<u64>),
 ) -> Result<Fetched, TransferError> {
     let existing = fs::metadata(part).map(|m| m.len()).unwrap_or(0);
-    let url = source.url.as_str();
+    let url = without_length_estimate(&source.url);
+    let url = url.as_str();
+
+    let note = if existing > 0 {
+        fs::read_to_string(resume_note(part)).unwrap_or_default()
+    } else {
+        String::new()
+    };
+    let mut lines = note.lines();
+    let known = lines.next().filter(|v| !v.is_empty());
+    let known_total: Option<u64> = lines.next().and_then(|t| t.parse().ok());
 
     let mut request = client.get(url);
     for (name, value) in &source.headers {
@@ -121,6 +163,9 @@ pub fn fetch_to_part(
     }
     if existing > 0 {
         request = request.header("Range", format!("bytes={existing}-"));
+        if let Some(validator) = known {
+            request = request.header("If-Range", validator);
+        }
     }
     if cancel.load(Ordering::Relaxed) {
         return Err(TransferError::Cancelled);
@@ -128,6 +173,10 @@ pub fn fetch_to_part(
     let response = request
         .send()
         .map_err(|e| TransferError::Network(describe_reqwest(e, url)))?;
+    // Cancelled while waiting for the answer: the partial file may belong to a newer job by now.
+    if cancel.load(Ordering::Relaxed) {
+        return Err(TransferError::Cancelled);
+    }
 
     let status = response.status().as_u16();
     let content_type = header(&response, "content-type");
@@ -139,16 +188,23 @@ pub fn fetch_to_part(
         return Err(TransferError::Server(read_server_message(&mut response)));
     }
 
+    let current = validator(&response);
+    // The file on the server was replaced under the same id since the partial data was fetched.
+    let changed = |total: Option<u64>| {
+        known_total.zip(total).is_some_and(|(a, b)| a != b)
+            || known.zip(current.as_deref()).is_some_and(|(a, b)| a != b)
+    };
+
     // Where the body starts in the final file, and the final size if announced.
     let (offset, total) = match status {
         206 => match content_range {
-            Some((start, total)) if start == existing => (
+            Some((start, total)) if start == existing && !changed(total) => (
                 existing,
                 total.or(response.content_length().map(|l| l + existing)),
             ),
-            // A range we did not ask for: start over.
+            // A range we did not ask for, or of another file: start over.
             _ => {
-                let _ = fs::remove_file(part);
+                remove_part(part);
                 return Err(TransferError::Incomplete);
             }
         },
@@ -158,7 +214,9 @@ pub fn fetch_to_part(
             // file was complete already; otherwise the partial file is junk.
             if let Some((_, Some(total))) = content_range
                 && total == existing
+                && !changed(Some(total))
             {
+                let _ = fs::remove_file(resume_note(part));
                 progress(existing, Some(total));
                 return Ok(Fetched {
                     bytes: existing,
@@ -166,7 +224,7 @@ pub fn fetch_to_part(
                     content_disposition,
                 });
             }
-            let _ = fs::remove_file(part);
+            remove_part(part);
             return Err(TransferError::Incomplete);
         }
         code => return Err(TransferError::Http(code)),
@@ -182,6 +240,14 @@ pub fn fetch_to_part(
             .open(part)
     }
     .map_err(|e| TransferError::Io(format!("cannot write the download: {e}")))?;
+    if offset == 0 {
+        // What a later resume checks against.
+        let total = total.map(|t| t.to_string()).unwrap_or_default();
+        let _ = fs::write(
+            resume_note(part),
+            format!("{}\n{total}", current.as_deref().unwrap_or_default()),
+        );
+    }
 
     let mut response = response;
     let mut done = offset;
@@ -197,10 +263,14 @@ pub fn fetch_to_part(
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(e) => return Err(TransferError::Network(describe_io(&e, url))),
         };
+        // The read may have waited long: a cancelled job must not write or report any more.
+        if cancel.load(Ordering::Relaxed) {
+            return Err(TransferError::Cancelled);
+        }
         if done == 0 && looks_like_document(&buf[..n]) {
             // An error document sent as audio: never keep it as the file.
             drop(file);
-            let _ = fs::remove_file(part);
+            remove_part(part);
             return Err(TransferError::Server(server_message(&buf[..n])));
         }
         file.write_all(&buf[..n])
@@ -217,6 +287,7 @@ pub fn fetch_to_part(
     {
         return Err(TransferError::Incomplete);
     }
+    let _ = fs::remove_file(resume_note(part));
     Ok(Fetched {
         bytes: done,
         content_type,
@@ -315,6 +386,17 @@ mod tests {
             Some((u64::MAX, Some(200)))
         );
         assert_eq!(parse_content_range("items 1-2/3"), None);
+    }
+
+    #[test]
+    fn downloads_never_ask_for_an_estimated_length() {
+        assert_eq!(
+            without_length_estimate(
+                "https://h/rest/stream?u=a&format=opus&estimateContentLength=true&id=1"
+            ),
+            "https://h/rest/stream?u=a&format=opus&id=1"
+        );
+        assert_eq!(without_length_estimate("https://h/a"), "https://h/a");
     }
 
     #[test]

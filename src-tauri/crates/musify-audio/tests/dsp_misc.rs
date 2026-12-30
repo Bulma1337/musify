@@ -106,6 +106,8 @@ fn dsp_stereo_mono_balance_width() {
         mono: false,
         balance: 1.0,
     });
+    // The stage scales the matrix down so it cannot exceed full scale: the louder side stays at
+    // unity.
     for (o, i) in right
         .as_chunks::<2>()
         .0
@@ -113,7 +115,7 @@ fn dsp_stereo_mono_balance_width() {
         .zip(input.as_chunks::<2>().0.iter())
     {
         assert_eq!(o[0], 0.0);
-        assert!((o[1] - SQRT_2 * i[1]).abs() < 1e-15);
+        assert!((o[1] - i[1]).abs() < 1e-15);
     }
     let half = settled(StereoConfig {
         width: 1.0,
@@ -127,7 +129,7 @@ fn dsp_stereo_mono_balance_width() {
         .iter()
         .zip(input.as_chunks::<2>().0.iter())
     {
-        assert!((o[0] - gl * i[0]).abs() < 1e-14 && (o[1] - gr * i[1]).abs() < 1e-14);
+        assert!((o[0] - i[0]).abs() < 1e-14 && (o[1] - gr / gl * i[1]).abs() < 1e-14);
     }
     assert!((gl * gl + gr * gr - 2.0).abs() < 1e-12, "constant power");
     let wide = settled(StereoConfig {
@@ -142,7 +144,9 @@ fn dsp_stereo_mono_balance_width() {
         .zip(input.as_chunks::<2>().0.iter())
     {
         let (m, s) = ((i[0] + i[1]) / 2.0, (i[0] - i[1]) / 2.0);
-        assert!((o[0] - (m + 2.0 * s)).abs() < 1e-14 && (o[1] - (m - 2.0 * s)).abs() < 1e-14);
+        // Width 2 gives up 6 dB of headroom.
+        assert!((o[0] - 0.5 * (m + 2.0 * s)).abs() < 1e-14);
+        assert!((o[1] - 0.5 * (m - 2.0 * s)).abs() < 1e-14);
     }
     let zero = settled(StereoConfig {
         width: 0.0,
@@ -150,6 +154,53 @@ fn dsp_stereo_mono_balance_width() {
         balance: 0.0,
     });
     assert!(bit_identical(&zero, &mono), "width 0 equals mono");
+}
+
+/// Balance, width and the bass harmonics add gain after the EQ: a full-scale signal must still stay
+/// within full scale with the limiter off, with or without auto headroom.
+#[test]
+fn dsp_stereo_and_harmonics_never_exceed_full_scale() {
+    let fs = 48_000u32;
+    let peak = |cfg: &DspConfig, f: f64, right: f64| {
+        let mut chain = DspChain::new(fs);
+        chain.set_config(cfg);
+        chain.reset();
+        let input: Vec<f64> = (0..2 * fs as usize)
+            .flat_map(|i| {
+                let v = (2.0 * PI * f * i as f64 / fs as f64).sin();
+                [v, right * v]
+            })
+            .collect();
+        let out = run(&mut chain, &input, 512);
+        // The first second is the harmonics path settling.
+        out[2 * fs as usize..]
+            .iter()
+            .fold(0.0f64, |p, v| p.max(v.abs()))
+    };
+    for auto_headroom in [true, false] {
+        let mut base = DspConfig::default();
+        base.eq.auto_headroom = auto_headroom;
+
+        let mut balance = base.clone();
+        balance.stereo.balance = 1.0;
+        let p = peak(&balance, 1000.0, 1.0);
+        assert!(p <= 1.0 + 1e-9 && p > 0.99, "balance: peak {p}");
+
+        let mut width = base.clone();
+        width.stereo.width = 2.0;
+        let p = peak(&width, 1000.0, -1.0);
+        assert!(p <= 1.0 + 1e-9 && p > 0.99, "width: peak {p}");
+
+        let mut harmonics = base.clone();
+        harmonics.bass = BassEnhancerConfig {
+            enabled: true,
+            boost_db: 0.0,
+            frequency_hz: 80.0,
+            harmonics: 1.0,
+        };
+        let p = peak(&harmonics, 50.0, 1.0);
+        assert!(p <= 1.0 + 1e-9 && p > 0.7, "harmonics: peak {p}");
+    }
 }
 
 #[test]
@@ -349,22 +400,17 @@ fn dsp_bass_enhancer_generates_bounded_harmonics() {
         "bass enhancer: fundamental {h1:.1} dB, 2nd {h2:.1}, 3rd {h3:.1}, 5th {h4:.1} (input {:.1})",
         db(amp)
     );
-    assert!((h1 - db(amp)).abs() < 1.5, "fundamental kept");
+    // The note's level at the output: the stage makes room for the harmonics (mix 0.5).
+    let note = db(amp) - db(1.5);
+    assert!((h1 - note).abs() < 1.5, "fundamental kept");
     assert!(
-        h2 > db(amp) - 20.0 && h2 < db(amp) - 3.0,
+        h2 > note - 20.0 && h2 < note - 3.0,
         "2nd harmonic present but below the note"
     );
-    assert!(
-        h3 > db(amp) - 25.0 && h3 < db(amp) - 3.0,
-        "3rd harmonic present"
-    );
+    assert!(h3 > note - 25.0 && h3 < note - 3.0, "3rd harmonic present");
     assert!(h4 < h3 - 15.0, "no higher-order junk");
     let peak = tail.iter().fold(0.0f64, |p, v| p.max(v.abs()));
-    assert!(
-        db(peak) - db(amp) < 4.0,
-        "peak rise {:.2} dB",
-        db(peak) - db(amp)
-    );
+    assert!(db(peak) - note < 4.0, "peak rise {:.2} dB", db(peak) - note);
 }
 
 const AUTOEQ_PROFILE: &str = "Preamp: -6.2 dB\r\n\
@@ -436,4 +482,31 @@ fn dsp_autoeq_tolerant_syntax() {
     );
     assert!(parse_autoeq("Filter 1: ON PK Fc abc Hz Gain 1 dB Q 1").is_err());
     assert!(parse_autoeq("Preamp: -3 dB").is_ok());
+}
+
+#[test]
+fn dsp_autoeq_skips_unused_filter_slots() {
+    let text = "Filter 1: ON PK Fc 100 Hz Gain 2 dB Q 1\n\
+        Filter 2: ON PK Fc 1000 Hz Gain -3 dB Q 1\n\
+        Filter 3: ON None\n\
+        Filter 4: OFF None\n";
+    let EqMode::Parametric { filters } = parse_autoeq(text).unwrap().mode else {
+        panic!("parametric")
+    };
+    assert_eq!(filters.len(), 2);
+}
+
+#[test]
+fn dsp_autoeq_rejects_per_channel_settings() {
+    let section = "Preamp: -6 dB\nFilter 1: ON PK Fc 100 Hz Gain 6 dB Q 1\n";
+    let per_ear = format!("Channel: L\n{section}Channel: R\n{section}");
+    let e = parse_autoeq(&per_ear).unwrap_err().to_string();
+    assert!(e.contains("line 1:") && e.contains("Channel: L"), "{e}");
+    // A selection that covers both channels changes nothing.
+    for selection in ["ALL", "all", "L R", "1 2"] {
+        let eq = parse_autoeq(&format!("Channel: {selection}\n{section}")).unwrap();
+        assert_eq!(eq.preamp_db, -6.0, "{selection}");
+    }
+    // Only lines below a one-sided selection count.
+    assert!(parse_autoeq(&format!("{section}Channel: R\n")).is_ok());
 }

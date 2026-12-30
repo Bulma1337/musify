@@ -12,6 +12,8 @@ pub const STATE_DONE: &str = "done";
 pub const STATE_FAILED: &str = "failed";
 
 pub const SETTING_DIR: &str = "downloads_dir";
+/// A folder move in progress; finished at the next start if a quit interrupted it.
+pub const SETTING_MOVE: &str = "downloads_move";
 
 pub fn now_ms() -> i64 {
     std::time::SystemTime::now()
@@ -373,6 +375,47 @@ pub fn all_cover_paths(conn: &Connection) -> Result<HashSet<String>> {
     stmt.query_map([], |r| r.get(0))?.collect()
 }
 
+/// Records a lyrics file Musify wrote.
+pub fn add_lyrics_path(conn: &Connection, path: &str) -> Result<()> {
+    conn.execute(
+        "INSERT OR IGNORE INTO download_lyrics (path) VALUES (?1)",
+        params![path],
+    )?;
+    Ok(())
+}
+
+pub fn is_lyrics_path(conn: &Connection, path: &str) -> Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM download_lyrics WHERE path = ?1)",
+        params![path],
+        |r| r.get(0),
+    )
+}
+
+pub fn delete_lyrics_path(conn: &Connection, path: &str) -> Result<()> {
+    conn.execute("DELETE FROM download_lyrics WHERE path = ?1", params![path])?;
+    Ok(())
+}
+
+pub fn all_lyrics_paths(conn: &Connection) -> Result<HashSet<String>> {
+    let mut stmt = conn.prepare("SELECT path FROM download_lyrics")?;
+    stmt.query_map([], |r| r.get(0))?.collect()
+}
+
+/// File paths of the other downloads that start with `prefix`.
+pub fn other_paths_starting_with(
+    conn: &Connection,
+    key: &TrackKey,
+    prefix: &str,
+) -> Result<Vec<String>> {
+    let mut stmt = conn.prepare(
+        "SELECT path FROM downloads
+         WHERE substr(path, 1, length(?3)) = ?3 AND NOT (server_id = ?1 AND track_id = ?2)",
+    )?;
+    stmt.query_map(params![key.server_id, key.track_id, prefix], |r| r.get(0))?
+        .collect()
+}
+
 pub fn get_setting(conn: &Connection, key: &str) -> Result<Option<String>> {
     conn.query_row(
         "SELECT value FROM download_settings WHERE key = ?1",
@@ -388,6 +431,11 @@ pub fn set_setting(conn: &Connection, key: &str, value: &str) -> Result<()> {
          ON CONFLICT (key) DO UPDATE SET value = excluded.value",
         params![key, value],
     )?;
+    Ok(())
+}
+
+pub fn delete_setting(conn: &Connection, key: &str) -> Result<()> {
+    conn.execute("DELETE FROM download_settings WHERE key = ?1", params![key])?;
     Ok(())
 }
 

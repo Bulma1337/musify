@@ -39,6 +39,8 @@ pub struct DlnaRenderer {
     next_unsupported: bool,
     /// Start position of a `load(.., play = false)`, applied by the next `play`.
     pending_seek_ms: Option<u64>,
+    /// Loaded with `play = false` and not started yet: seeks only move the start position.
+    awaiting_play: bool,
     volume: Option<f64>,
     status_calls: u32,
 }
@@ -71,6 +73,7 @@ impl DlnaRenderer {
             mimes: Vec::new(),
             next_unsupported: false,
             pending_seek_ms: None,
+            awaiting_play: false,
             volume: None,
             status_calls: 0,
         };
@@ -243,6 +246,7 @@ impl Renderer for DlnaRenderer {
 
     fn load(&mut self, item: &MediaItem, start_ms: u64, play: bool) -> Result<(), RendererError> {
         self.pending_seek_ms = None;
+        self.awaiting_play = false;
         match self.set_uri(item) {
             Ok(_) => {}
             // Transition not available / locked: the device is busy with something else.
@@ -260,6 +264,7 @@ impl Renderer for DlnaRenderer {
             self.av("Play", &[INSTANCE, ("Speed", "1")])?;
             self.seek_to_start(start_ms)
         } else {
+            self.awaiting_play = true;
             self.pending_seek_ms = (start_ms >= MIN_START_SEEK_MS).then_some(start_ms);
             Ok(())
         }
@@ -288,6 +293,7 @@ impl Renderer for DlnaRenderer {
 
     fn play(&mut self) -> Result<(), RendererError> {
         self.av("Play", &[INSTANCE, ("Speed", "1")])?;
+        self.awaiting_play = false;
         match self.pending_seek_ms.take() {
             Some(start_ms) => self.seek_to_start(start_ms),
             None => Ok(()),
@@ -300,10 +306,16 @@ impl Renderer for DlnaRenderer {
 
     fn stop(&mut self) -> Result<(), RendererError> {
         self.pending_seek_ms = None;
+        self.awaiting_play = false;
         self.av("Stop", &[INSTANCE]).map(drop)
     }
 
     fn seek(&mut self, position_ms: u64) -> Result<(), RendererError> {
+        if self.awaiting_play {
+            // Many devices fault a seek before anything has started (701): `play` applies it.
+            self.pending_seek_ms = (position_ms >= MIN_START_SEEK_MS).then_some(position_ms);
+            return Ok(());
+        }
         self.pending_seek_ms = None;
         self.seek_rel(position_ms)
     }
@@ -328,6 +340,10 @@ impl Renderer for DlnaRenderer {
             info.get("CurrentTransportState").map(String::as_str),
             info.get("CurrentTransportStatus").map(String::as_str),
         );
+        // Started without our `Play` (the device's own remote): seeks work now.
+        if state == TransportState::Playing {
+            self.awaiting_play = false;
+        }
         let position = match self.av("GetPositionInfo", &[INSTANCE]) {
             Ok(reply) => reply,
             // Some devices fault while nothing is loaded; that is a state, not a lost connection.

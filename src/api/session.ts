@@ -2,8 +2,17 @@ import { create } from "zustand";
 import { createOfflineProvider } from "@/features/downloads/offlineProvider";
 import { decorateProvider } from "@/features/downloads/providerHooks";
 import { readPersisted, writePersisted } from "@/lib/persist";
-import { setInsecureTls } from "./http";
-import { ProviderError, type LoginResult, type MusicProvider, type ServerConfig } from "./provider";
+import { audioEngine } from "@/player/engine";
+import { networkApi, useNetwork } from "@/player/network";
+import { usePlayer } from "@/player/store";
+import { normalizeServerUrl, setInsecureTls } from "./http";
+import {
+  isUnreachable,
+  ProviderError,
+  type LoginResult,
+  type MusicProvider,
+  type ServerConfig,
+} from "./provider";
 import { factoryFor } from "./registry";
 import { deleteSecret, loadSecret, saveSecret } from "./secrets";
 
@@ -50,7 +59,36 @@ async function persist(servers: ServerConfig[], activeServerId: string | undefin
   await writePersisted(FILE, "activeServerId", activeServerId ?? null);
 }
 
-const isUnreachable = (error: ProviderError) => error.kind === "network" || error.kind === "timeout";
+/**
+ * The saved entry a fresh login belongs to: same kind of server, address and account. Signing in again
+ * (new password, revoked token) keeps that entry's id, because downloads, folders and the listening
+ * history are stored under it. `rejectedId` is the entry whose credentials were just refused.
+ */
+function savedEntryFor(
+  login: ServerConfig,
+  servers: ServerConfig[],
+  activeId: string | undefined,
+  rejectedId: string | undefined,
+): ServerConfig | undefined {
+  const matches = servers.filter((s) => {
+    if (s.kind !== login.kind || normalizeServerUrl(s.url) !== normalizeServerUrl(login.url)) return false;
+    if (s.userId && login.userId) return s.userId === login.userId;
+    if (s.username.toLowerCase() !== login.username.toLowerCase()) return false;
+    // An API key names no account: only the entry whose key was refused is known to be meant.
+    return login.username !== "" || s.id === rejectedId;
+  });
+  return matches.find((s) => s.id === activeId) ?? matches[0];
+}
+
+/** Queued tracks carry the ids of their server: empties the queue before another one takes over. */
+function dropQueue() {
+  const loaded = usePlayer.getState().current;
+  usePlayer.getState().resetQueue();
+  if (!loaded) return;
+  // Stopped here too: the add-server form unmounts the shell, and with it the bridge that would do it.
+  audioEngine().send({ type: "stop" });
+  if (useNetwork.getState().active) networkApi.send({ type: "stop" });
+}
 
 function toProviderError(error: unknown): ProviderError {
   return error instanceof ProviderError
@@ -118,7 +156,8 @@ export const useSession = create<SessionState>((set, get) => {
     } catch (error) {
       if (get().activeServerId !== serverId) return;
       const providerError = toProviderError(error);
-      if (isUnreachable(providerError)) {
+      if (providerError.kind !== "auth") {
+        // Anything else may pass (proxy error, captive portal …): stay with the downloads and retry.
         set({ reconnecting: false });
         scheduleReconnect(serverId);
       } else {
@@ -131,6 +170,8 @@ export const useSession = create<SessionState>((set, get) => {
 
   async function connect(server: ServerConfig) {
     cancelReconnect();
+    const previous = get().activeServerId;
+    if (previous !== undefined && previous !== server.id) dropQueue();
     set({ status: "connecting", error: undefined, activeServerId: server.id, offline: false });
     setInsecureTls(server.url, server.allowInsecureTls ?? false);
     try {
@@ -162,7 +203,11 @@ export const useSession = create<SessionState>((set, get) => {
       else set({ status: "signedOut" });
     },
 
-    async addServer({ server, secret }) {
+    async addServer({ server: login, secret }) {
+      const { servers: saved, activeServerId, status, error } = get();
+      const rejectedId = status === "error" && error?.kind === "auth" ? activeServerId : undefined;
+      const known = savedEntryFor(login, saved, activeServerId, rejectedId);
+      const server = known ? { ...login, id: known.id, addedAt: known.addedAt } : login;
       await saveSecret(server.id, secret);
       const servers = [...get().servers.filter((s) => s.id !== server.id), server];
       set({ servers, adding: false });
@@ -182,8 +227,13 @@ export const useSession = create<SessionState>((set, get) => {
       const servers = get().servers.filter((s) => s.id !== id);
       const wasActive = get().activeServerId === id;
       const next = wasActive ? servers[0] : get().servers.find((s) => s.id === get().activeServerId);
-      if (wasActive) cancelReconnect();
-      set({ servers, ...(wasActive ? { provider: null, offline: false } : {}) });
+      if (wasActive) {
+        cancelReconnect();
+        // Also when no server is left: the next one added must not inherit these tracks.
+        dropQueue();
+      }
+      // Not "ready" any more: the pages need a provider.
+      set({ servers, ...(wasActive ? { provider: null, offline: false, status: "loading" } : {}) });
       await persist(servers, next?.id);
       if (!wasActive) return;
       if (next) await connect(next);

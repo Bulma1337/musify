@@ -568,24 +568,17 @@ export class JellyfinProvider implements MusicProvider {
       new Set(target).size === current.length &&
       target.every((entry) => current.includes(entry as string));
 
-    if (sameEntries) {
-      try {
-        for (const move of planPlaylistMoves(current, target as string[])) {
-          await this.client.send(
-            "POST",
-            this.path("/Playlists", id, `/Items/${encodeURIComponent(move.entryId)}/Move/${move.newIndex}`),
-          );
-        }
-        return;
-      } catch {
-        // Fall through to the slower, always-working rebuild below.
-      }
+    // Never rebuild the list by removing and re-adding it: a failure in between would leave it empty or
+    // cut off, and entries added elsewhere would be lost. Report instead, the caller reloads.
+    if (!sameEntries) {
+      throw new ProviderError("invalidResponse", "The playlist entries do not match the new order");
     }
-    await this.removeEntries(id, current);
-    await this.addToPlaylist(
-      id,
-      tracks.map((t) => t.id),
-    );
+    for (const move of planPlaylistMoves(current, target as string[])) {
+      await this.client.send(
+        "POST",
+        this.path("/Playlists", id, `/Items/${encodeURIComponent(move.entryId)}/Move/${move.newIndex}`),
+      );
+    }
   }
 
   async deletePlaylist(id: string): Promise<void> {

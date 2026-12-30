@@ -662,32 +662,29 @@ describe("playlists", () => {
       expect(mock.calls.map((c) => c.method)).toEqual(["GET"]);
     });
 
-    it("rebuilds the playlist when a move fails", async () => {
+    it("reports a failed move and removes nothing", async () => {
       const provider = await connectProvider();
       mock.respond((call) => {
         if (call.method === "GET") return items(...current);
         return isMove(call) ? status(500) : noContent();
       });
-      await provider.reorderPlaylist("p1", asTracks(current[1]!, current[0]!, current[2]!, current[3]!));
-      const after = mock.calls.slice(mock.calls.findIndex(isMove) + 1);
-      expect(after.map((c) => `${c.method} ${c.path}`)).toEqual([
-        "DELETE /Playlists/p1/Items",
-        "POST /Playlists/p1/Items",
-      ]);
-      expect(after[0]!.params.get("entryIds")).toBe("e-a,e-b,e-c,e-d");
-      expect(after[1]!.params.get("ids")).toBe("b,a,c,d");
+      await expect(
+        provider.reorderPlaylist("p1", asTracks(current[1]!, current[0]!, current[2]!, current[3]!)),
+      ).rejects.toMatchObject({ kind: "server", code: 500 });
+      expect(mock.calls.map((c) => c.method)).toEqual(["GET", "POST"]);
+      expect(isMove(lastCall())).toBe(true);
     });
 
-    it("rebuilds directly when tracks carry no entry ids or the playlist changed meanwhile", async () => {
+    it("writes nothing when tracks carry no entry ids or the playlist changed meanwhile", async () => {
       const provider = await connectProvider();
       mock.respond((call) => (call.method === "GET" ? items(...current) : noContent()));
-      const withoutEntries = asTracks(current[1]!, current[0]!).map(
-        ({ playlistEntryId: _e, ...rest }) => rest,
+      const withoutEntries = asTracks(...current).map(({ playlistEntryId: _e, ...rest }) => rest);
+      await expect(provider.reorderPlaylist("p1", withoutEntries as Track[])).rejects.toBeInstanceOf(Error);
+      // The server holds two entries the caller does not know about.
+      await expect(provider.reorderPlaylist("p1", asTracks(current[1]!, current[0]!))).rejects.toBeInstanceOf(
+        Error,
       );
-      await provider.reorderPlaylist("p1", withoutEntries as Track[]);
-      expect(mock.calls.filter(isMove)).toHaveLength(0);
-      expect(mock.calls.map((c) => c.method)).toEqual(["GET", "DELETE", "POST"]);
-      expect(lastCall().params.get("ids")).toBe("b,a");
+      expect(mock.calls.map((c) => c.method)).toEqual(["GET", "GET"]);
     });
   });
 });

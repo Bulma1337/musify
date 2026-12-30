@@ -222,8 +222,14 @@ mod tests {
     fn views_follow_play_and_favorite_state() {
         let paused = sample(false, false);
         let [like, previous, toggle, next] = button_views(Some(&paused));
-        assert_eq!((like.glyph, like.tooltip), (Glyph::Heart, "Add to favorites"));
-        assert_eq!((previous.glyph, previous.tooltip), (Glyph::SkipBack, "Previous"));
+        assert_eq!(
+            (like.glyph, like.tooltip),
+            (Glyph::Heart, "Add to favorites")
+        );
+        assert_eq!(
+            (previous.glyph, previous.tooltip),
+            (Glyph::SkipBack, "Previous")
+        );
         assert_eq!((toggle.glyph, toggle.tooltip), (Glyph::Play, "Play"));
         assert_eq!((next.glyph, next.tooltip), (Glyph::SkipForward, "Next"));
         assert!(like.enabled && previous.enabled && toggle.enabled);
@@ -231,7 +237,10 @@ mod tests {
 
         let playing = sample(true, true);
         let [like, _, toggle, _] = button_views(Some(&playing));
-        assert_eq!((like.glyph, like.tooltip), (Glyph::HeartFilled, "Remove from favorites"));
+        assert_eq!(
+            (like.glyph, like.tooltip),
+            (Glyph::HeartFilled, "Remove from favorites")
+        );
         assert_eq!((toggle.glyph, toggle.tooltip), (Glyph::Pause, "Pause"));
     }
 

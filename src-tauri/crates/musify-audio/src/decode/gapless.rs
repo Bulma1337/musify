@@ -47,6 +47,8 @@ impl Mp4Timing {
         };
         if let Some((delay, _padding, total)) = self.itunsmpb
             && total > 0
+            // A delay past the sample table (stale or damaged tag) would leave an empty track.
+            && total_frames.is_none_or(|t| delay < t)
         {
             let len = match total_frames {
                 Some(t) => total.min(t.saturating_sub(delay)),
@@ -367,5 +369,28 @@ mod tests {
             itunsmpb: None,
         };
         assert_eq!(alac.window(44100, Some(29399)), None);
+    }
+
+    #[test]
+    fn inconsistent_itunsmpb_delay_is_ignored() {
+        let stale = Mp4Timing {
+            movie_timescale: 44100,
+            media_timescale: 44100,
+            edit: Some((29399, 1024)),
+            itunsmpb: Some((50_000, 0, 1000)),
+        };
+        assert_eq!(
+            stale.window(44100, Some(30423)),
+            Some(Window {
+                start: 1024,
+                len: Some(29399)
+            })
+        );
+        // Without an edit list nothing is trimmed.
+        let no_edit = Mp4Timing {
+            edit: None,
+            ..stale
+        };
+        assert_eq!(no_edit.window(44100, Some(30423)), None);
     }
 }

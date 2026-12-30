@@ -8,12 +8,15 @@
 //! or nobody uses it any more.
 
 use std::fs::{File, OpenOptions};
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-use reqwest::header::{CONTENT_RANGE, CONTENT_TYPE, HeaderName, HeaderValue, RANGE};
+use reqwest::header::{
+    CONTENT_RANGE, CONTENT_TYPE, DATE, ETAG, HeaderMap, HeaderName, HeaderValue, IF_RANGE,
+    LAST_MODIFIED, RANGE,
+};
 
 use super::cache::{Entry, FetchError, Inner};
 use super::client::{describe_io, describe_reqwest};
@@ -28,6 +31,8 @@ const MAX_ATTEMPTS: u32 = 5;
 const CHUNK: usize = 64 * 1024;
 /// Persist metadata (and fsync data) every this many downloaded bytes.
 const SAVE_EVERY: u64 = 2 * 1024 * 1024;
+/// Space freed beyond the failed write when the drive is full.
+const DISK_RESERVE: u64 = 64 * 1024 * 1024;
 
 enum Plan {
     Stop,
@@ -69,6 +74,27 @@ fn parse_content_range(value: &str) -> Option<(Option<u64>, Option<u64>)> {
     Some((start, total))
 }
 
+/// The response's validator for `If-Range`: a strong ETag, else a Last-Modified that is not just
+/// the time of the answer.
+fn response_validator(headers: &HeaderMap) -> Option<String> {
+    let get = |name: HeaderName| headers.get(name).and_then(|v| v.to_str().ok());
+    get(ETAG)
+        .filter(|v| !v.starts_with("W/"))
+        .or_else(|| get(LAST_MODIFIED).filter(|v| get(DATE) != Some(*v)))
+        .map(str::to_owned)
+}
+
+/// Runs `write`; on a full drive `make_room` may free space for one more try.
+fn write_retrying(
+    mut write: impl FnMut() -> std::io::Result<()>,
+    make_room: impl Fn() -> bool,
+) -> std::io::Result<()> {
+    match write() {
+        Err(e) if e.kind() == ErrorKind::StorageFull && make_room() => write(),
+        result => result,
+    }
+}
+
 impl Downloader {
     pub(crate) fn new(inner: Arc<Inner>, entry: Arc<Entry>) -> Self {
         Self {
@@ -85,6 +111,11 @@ impl Downloader {
         loop {
             match self.plan() {
                 Plan::Stop => {
+                    // Flush first, so that the stored metadata may claim what was downloaded.
+                    if self.unsaved > 0 {
+                        self.sync_data();
+                        self.unsaved = 0;
+                    }
                     // Close the data file first: stopping may delete it (temporary streams).
                     self.writer = None;
                     let (stopped, prefetch_ended, removed) =
@@ -153,7 +184,12 @@ impl Downloader {
     fn finish_short_stream(&mut self, end: u64) -> bool {
         let newly_complete = {
             let mut st = self.entry.state.lock();
-            if st.seekable != Some(false) || end == 0 || !st.ranges.covers(0, end) {
+            // With data cached beyond `end`, that is not where the stream ends.
+            if st.seekable != Some(false)
+                || end == 0
+                || !st.ranges.covers(0, end)
+                || st.ranges.contains(end)
+            {
                 return false;
             }
             log::debug!(
@@ -161,7 +197,7 @@ impl Downloader {
                 self.entry.key
             );
             st.total_len = Some(end);
-            st.ranges.truncate(end);
+            st.forget_beyond(end);
             st.mark_complete_if_full()
         };
         self.entry.cond.notify_all();
@@ -204,7 +240,7 @@ impl Downloader {
     fn plan(&self) -> Plan {
         let mut st = self.entry.state.lock();
         loop {
-            if st.users() == 0 || st.complete {
+            if st.users() == 0 || st.complete || st.stale {
                 return Plan::Stop;
             }
             if st.error.is_some() {
@@ -226,8 +262,11 @@ impl Downloader {
             }
             let total = st.total_len;
             let start = if st.seekable == Some(false) {
-                // Forward-only stream: always continue the contiguous prefix.
-                Some(st.ranges.contiguous_end_from(0)).filter(|s| total.is_none_or(|t| *s < t))
+                // Forward-only stream: while the prefix is short, ask for all of it again, so that
+                // the cached bytes can be compared (a range could come from another transcode).
+                Some(st.ranges.contiguous_end_from(0))
+                    .filter(|s| total.is_none_or(|t| *s < t))
+                    .map(|_| 0)
             } else if st.readers > 0 {
                 st.ranges
                     .first_gap_from(st.want_pos, total)
@@ -246,6 +285,7 @@ impl Downloader {
                     // Everything up to the known total is present.
                     if st.mark_complete_if_full() {
                         drop(st);
+                        self.sync_data();
                         self.entry.cond.notify_all();
                         self.inner.on_completed(&self.entry);
                         st = self.entry.state.lock();
@@ -261,6 +301,7 @@ impl Downloader {
     fn writer(&mut self) -> std::io::Result<&mut File> {
         if self.writer.is_none() {
             let f = OpenOptions::new()
+                .read(true)
                 .write(true)
                 .create(true)
                 .truncate(false)
@@ -271,6 +312,48 @@ impl Downloader {
         self.writer
             .as_mut()
             .ok_or_else(|| std::io::Error::other("writer unavailable"))
+    }
+
+    /// Flushes the data file and records what the metadata may claim from now on.
+    fn sync_data(&self) {
+        let Some(writer) = self.writer.as_ref() else {
+            return;
+        };
+        let ranges = self.entry.state.lock().ranges.clone();
+        if writer.sync_data().is_ok() {
+            self.entry.state.lock().synced = ranges;
+        }
+    }
+
+    /// Compares the cached parts of `data` (received for offset `off`) with the data file;
+    /// `missing` are its parts that are not cached yet.
+    fn differs_from_cache(
+        &mut self,
+        off: u64,
+        data: &[u8],
+        missing: &[(u64, u64)],
+    ) -> std::io::Result<bool> {
+        let end = off + data.len() as u64;
+        let mut cur = off;
+        for &(a, b) in missing.iter().chain(&[(end, end)]) {
+            if a > cur {
+                let mut cached = vec![0u8; (a - cur) as usize];
+                let file = self.writer()?;
+                file.seek(SeekFrom::Start(cur))?;
+                file.read_exact(&mut cached)?;
+                if cached != data[(cur - off) as usize..(a - off) as usize] {
+                    return Ok(true);
+                }
+            }
+            cur = b;
+        }
+        Ok(false)
+    }
+
+    /// The response does not continue the cached bytes: discards them and fails the readers.
+    fn other_stream(&self) -> Outcome {
+        self.inner.discard_changed(&self.entry);
+        Outcome::Fatal(FetchError::changed())
     }
 
     fn fetch(&mut self, start: u64, mut generation: u64) -> Outcome {
@@ -290,11 +373,25 @@ impl Downloader {
             }
         }
         req = req.header(RANGE, format!("bytes={start}-"));
+        // A replaced file then answers with all of the new one instead of a range to splice onto
+        // the old bytes; this also catches a replacement of the same length.
+        let if_range = {
+            let st = self.entry.state.lock();
+            (st.seekable == Some(true) && !st.ranges.is_empty())
+                .then(|| st.validator.clone())
+                .flatten()
+        };
+        if let Some(value) = if_range.and_then(|v| HeaderValue::from_str(&v).ok()) {
+            req = req.header(IF_RANGE, value);
+        }
         log::debug!("source {}: requesting from byte {start}", self.entry.key);
 
         let mut resp = match req.send() {
             Ok(r) => r,
             Err(e) => {
+                // No answer at all: a partial entry still plays what is cached.
+                self.entry.state.lock().unverified = false;
+                self.entry.cond.notify_all();
                 let error = FetchError::Network(describe_reqwest(e, &spec.url));
                 return Outcome::Transient {
                     error,
@@ -319,16 +416,50 @@ impl Downloader {
             .get(CONTENT_RANGE)
             .and_then(|v| v.to_str().ok())
             .and_then(parse_content_range);
+        let announced_total = match status {
+            200 => resp.content_length(),
+            206 | 416 => content_range.and_then(|(_, total)| total),
+            _ => None,
+        };
+        // An empty file is a broken answer, never a track: nothing of it is published or cached.
+        if announced_total == Some(0) {
+            return Outcome::Fatal(FetchError::Server(server_message(&[])));
+        }
+        let validator = matches!(status, 200 | 206)
+            .then(|| response_validator(resp.headers()))
+            .flatten();
+        let other_file = matches!(status, 200 | 206 | 416)
+            && self
+                .entry
+                .state
+                .lock()
+                .is_other_file(announced_total, validator.as_deref());
+        if other_file {
+            return if self.inner.discard_changed(&self.entry) {
+                // Nothing of the old file was handed out: fetch the new one from the start.
+                Outcome::Replan { progressed: false }
+            } else {
+                Outcome::Fatal(FetchError::changed())
+            };
+        }
         let (body_start, linear) = {
             let mut st = self.entry.state.lock();
+            if matches!(status, 200 | 206) && (st.ranges.is_empty() || st.validator.is_none()) {
+                st.validator = validator;
+            }
             match status {
                 206 => {
                     let (s, total) = content_range.unwrap_or((Some(start), None));
-                    st.seekable = Some(true);
+                    // A forward-only entry stays one: it was asked from byte 0, to be compared.
+                    let forward_only = st.seekable == Some(false);
+                    if !forward_only {
+                        st.seekable = Some(true);
+                    }
                     if total.is_some() {
                         st.total_len = total;
                     }
-                    (s.unwrap_or(start), false)
+                    st.unverified = false;
+                    (s.unwrap_or(start), forward_only)
                 }
                 200 => {
                     // Ranges unsupported (typical for transcodes): the body is the whole file.
@@ -338,6 +469,7 @@ impl Downloader {
                     if let Some(len) = resp.content_length() {
                         st.total_len = Some(len);
                     }
+                    st.unverified = false;
                     (0, true)
                 }
                 416 => {
@@ -345,10 +477,11 @@ impl Downloader {
                     match content_range {
                         Some((_, Some(total))) if total <= start => {
                             st.total_len = Some(total);
-                            st.ranges.truncate(total);
+                            st.forget_beyond(total);
                             if st.seekable.is_none() {
                                 st.seekable = Some(true);
                             }
+                            st.unverified = false;
                             drop(st);
                             self.entry.cond.notify_all();
                             return Outcome::Replan { progressed: false };
@@ -389,6 +522,15 @@ impl Downloader {
                 let mut st = self.entry.state.lock();
                 st.dl_pos = None;
                 match st.total_len {
+                    None if off == 0 => {
+                        drop(st);
+                        return Outcome::Fatal(FetchError::Server(server_message(&[])));
+                    }
+                    // Ended inside the cached data: not the stream those bytes came from.
+                    None if st.ranges.contains(off) => {
+                        drop(st);
+                        return self.other_stream();
+                    }
                     None => st.total_len = Some(off),
                     Some(t) if off < t => {
                         drop(st);
@@ -430,11 +572,28 @@ impl Downloader {
                     end,
                 )
             };
+            // Bytes received again must equal the cached ones, or two versions of the stream
+            // would be spliced (a repeated transcode need not be byte-identical).
+            let received = &buf[..end.saturating_sub(off) as usize];
+            match self.differs_from_cache(off, received, &missing) {
+                Ok(false) => {}
+                Ok(true) => return self.other_stream(),
+                Err(e) => {
+                    self.entry.state.lock().dl_pos = None;
+                    return Outcome::Fatal(FetchError::Io(format!("cache read failed: {e}")));
+                }
+            }
             for &(a, b) in &missing {
                 let slice = &buf[(a - off) as usize..(b - off) as usize];
+                let inner = self.inner.clone();
                 let res = self.writer().and_then(|w| {
-                    w.seek(SeekFrom::Start(a))?;
-                    w.write_all(slice)
+                    write_retrying(
+                        || {
+                            w.seek(SeekFrom::Start(a))?;
+                            w.write_all(slice)
+                        },
+                        || inner.make_room(slice.len() as u64 + DISK_RESERVE),
+                    )
                 });
                 if let Err(e) = res {
                     self.entry.state.lock().dl_pos = None;
@@ -460,9 +619,7 @@ impl Downloader {
             }
             if self.unsaved >= SAVE_EVERY {
                 self.unsaved = 0;
-                if let Some(w) = self.writer.as_ref() {
-                    let _ = w.sync_data();
-                }
+                self.sync_data();
                 self.inner.save_meta(&self.entry);
                 self.inner.enforce_limit();
             }
@@ -501,9 +658,7 @@ impl Downloader {
     }
 
     fn sync_and_complete(&mut self) {
-        if let Some(w) = self.writer.as_ref() {
-            let _ = w.sync_data();
-        }
+        self.sync_data();
         self.unsaved = 0;
         self.inner.on_completed(&self.entry);
     }
@@ -511,7 +666,39 @@ impl Downloader {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_content_range;
+    use std::io::ErrorKind;
+    use std::sync::Arc;
+
+    use super::{Inner, parse_content_range, write_retrying};
+    use crate::source::SourceEvent;
+
+    #[test]
+    fn a_full_drive_evicts_and_retries_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let hash = "b".repeat(64);
+        let old = dir.path().join(format!("{hash}.data"));
+        std::fs::write(&old, [0u8; 100]).unwrap();
+        std::fs::write(
+            dir.path().join(format!("{hash}.meta")),
+            "musify-cache 1\ntotal 100\nseekable 1\ncomplete 1\naccess 5\nranges 0-100\nend\n",
+        )
+        .unwrap();
+        // Far below the limit: only the full drive is a reason to evict.
+        let events = Arc::new(|_: SourceEvent| {});
+        let inner = Inner::new(dir.path().to_path_buf(), 1 << 30, events);
+        let write = || -> std::io::Result<()> {
+            if old.exists() {
+                Err(ErrorKind::StorageFull.into())
+            } else {
+                Ok(())
+            }
+        };
+        assert!(write_retrying(write, || inner.make_room(1)).is_ok());
+        assert!(!old.exists());
+        // Nothing left to evict: the error is reported.
+        let full = || -> std::io::Result<()> { Err(ErrorKind::StorageFull.into()) };
+        assert!(write_retrying(full, || inner.make_room(1)).is_err());
+    }
 
     #[test]
     fn content_range() {

@@ -112,8 +112,7 @@ impl DspChain {
     /// switch to the new settings is smoothed inside `process`.
     pub fn set_config(&mut self, config: &DspConfig) {
         let plan = eq::plan(config, self.fs);
-        self.eq
-            .set_target(&plan.eq_filters, db_to_gain(plan.preamp_db));
+        self.eq.set_target(&plan.eq_filters, plan.preamp_db);
         self.bass.set_config(&config.bass);
         self.loudness.set_enabled(config.loudness_compensation);
         self.stereo.set_config(&config.stereo);
@@ -341,8 +340,8 @@ pub fn eq_response(config: &EqConfig, sample_rate: u32, points: usize) -> EqResp
 
 /// Like [`eq_response`], including the bass enhancer's low shelf. The enhancer's harmonics come from
 /// a nonlinear waveshaper (they depend on the signal, not just on frequency), so they cannot be part
-/// of a frequency response and are left out. Loudness compensation (volume dependent) is left out
-/// as well.
+/// of a frequency response and are left out, and so is the level the enhancer gives up to make room
+/// for them. Loudness compensation (volume dependent) is left out as well.
 pub fn dsp_response(config: &DspConfig, sample_rate: u32, points: usize) -> EqResponse {
     dsp_response_at(config, sample_rate, &eq::log_freqs(points))
 }

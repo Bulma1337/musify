@@ -189,6 +189,7 @@ impl DspConfig {
             && !self.bass.enabled
             && self.stereo.is_neutral()
             && !self.loudness_compensation
+            && !self.limiter
     }
 }
 

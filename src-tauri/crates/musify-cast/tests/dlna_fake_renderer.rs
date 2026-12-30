@@ -564,6 +564,20 @@ fn load_without_play_defers_the_start_position_to_play() {
 }
 
 #[test]
+fn a_seek_before_the_first_play_waits_for_it() {
+    let fake = FakeRenderer::start();
+    let (mut renderer, _gate, _) = connected(&fake);
+    renderer.load(&item(), 0, false).unwrap();
+    renderer.seek(120_000).unwrap();
+    renderer.play().unwrap();
+    assert_eq!(
+        fake.actions(),
+        vec!["SetAVTransportURI", "Play", "GetTransportInfo", "Seek"]
+    );
+    assert!(fake.bodies("Seek")[0].contains("<Target>0:02:00</Target>"));
+}
+
+#[test]
 fn refused_start_seek_keeps_playing_from_the_start() {
     let fake = FakeRenderer::start();
     let (mut renderer, _gate, _) = connected(&fake);

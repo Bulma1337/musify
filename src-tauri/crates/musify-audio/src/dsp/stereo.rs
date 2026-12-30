@@ -5,6 +5,9 @@
 //! - balance `b` ∈ [−1, 1], constant power normalized to unity at the center:
 //!   `θ = (b+1)·π/4`, `gL = √2·cos θ`, `gR = √2·sin θ` (`gL² + gR² = 2`; hard left/right is +3 dB
 //!   on the remaining side).
+//! - headroom: the stage scales the matrix by `1 / (max(gL, gR) · max(1, w))`, so no input can
+//!   leave it above full scale (the louder side of a balance setting stays at unity). This does not
+//!   depend on the EQ's auto headroom: the limiter is off by default and nothing else would catch it.
 
 use std::f64::consts::{FRAC_PI_4, SQRT_2};
 
@@ -51,9 +54,18 @@ pub fn effective_width(cfg: &StereoConfig) -> f64 {
     }
 }
 
+/// Highest gain [`matrix`] can give a channel, `max(gL, gR) · max(1, w)`; exactly 1 when neutral.
+fn peak_gain(width: f64, balance: f64) -> f64 {
+    let (gl, gr) = balance_gains(balance);
+    gl.max(gr) * width.max(1.0)
+}
+
 pub struct StereoStage {
     width: Ramp,
     balance: Ramp,
+    /// [`peak_gain`] of the targets, divided out of the matrix. Smoothed on its own: derived from
+    /// the gliding width and balance it would have a kink at unity width and at the center.
+    peak: Ramp,
     m0: [f64; 4],
     m1: [f64; 4],
 }
@@ -63,30 +75,42 @@ impl StereoStage {
         Self {
             width: Ramp::new(1.0),
             balance: Ramp::new(0.0),
+            peak: Ramp::new(1.0),
             m0: IDENTITY,
             m1: IDENTITY,
         }
     }
 
     pub fn set_config(&mut self, cfg: &StereoConfig) {
-        self.width.set_target(effective_width(cfg));
+        let w = effective_width(cfg);
+        self.width.set_target(w);
         let b = if cfg.balance.is_finite() {
             cfg.balance.clamp(-1.0, 1.0)
         } else {
             0.0
         };
         self.balance.set_target(b);
+        self.peak.set_target(peak_gain(w, b));
     }
 
     pub fn begin_chunk(&mut self, alpha: f64) {
         self.width.advance(alpha);
         self.balance.advance(alpha);
+        self.peak.advance(alpha);
         self.m0 = self.m1;
-        self.m1 = matrix(self.width.value(), self.balance.value());
+        self.m1 = self.scaled_matrix();
+    }
+
+    fn scaled_matrix(&self) -> [f64; 4] {
+        let peak = self.peak.value();
+        matrix(self.width.value(), self.balance.value()).map(|c| c / peak)
     }
 
     fn is_static(&self) -> bool {
-        self.width.is_static() && self.balance.is_static() && self.m0 == self.m1
+        self.width.is_static()
+            && self.balance.is_static()
+            && self.peak.is_static()
+            && self.m0 == self.m1
     }
 
     pub fn is_neutral(&self) -> bool {
@@ -116,7 +140,8 @@ impl StereoStage {
     pub fn reset(&mut self) {
         self.width.snap();
         self.balance.snap();
-        self.m1 = matrix(self.width.value(), self.balance.value());
+        self.peak.snap();
+        self.m1 = self.scaled_matrix();
         self.m0 = self.m1;
     }
 }

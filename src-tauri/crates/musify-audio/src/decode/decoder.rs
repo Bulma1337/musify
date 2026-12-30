@@ -43,6 +43,9 @@ use crate::source::ByteSource;
 const MAX_CONSECUTIVE_ERRORS: u32 = 64;
 /// Longest silence inserted for one undecodable packet (frames = this × sample rate / 1000).
 const MAX_CONCEAL_MS: u64 = 200;
+/// Sample rates accepted from a file. A corrupt header can declare e.g. 1 Hz, and the resampler
+/// sizes its buffers from the conversion ratio.
+const SAMPLE_RATES: std::ops::RangeInclusive<u32> = 4_000..=768_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum CodecKind {
@@ -327,6 +330,12 @@ impl Engine {
             return Err(DecodeError::Decode(
                 "unknown sample rate or channel count".into(),
             ));
+        }
+        if !SAMPLE_RATES.contains(&engine.sample_rate) {
+            return Err(DecodeError::Unsupported(format!(
+                "sample rate of {} Hz",
+                engine.sample_rate
+            )));
         }
         engine.pending = primed;
         if engine.pending.is_empty() && !engine.eof {

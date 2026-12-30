@@ -66,6 +66,8 @@ struct MediaEntry {
     idle_reason: Option<String>,
     current_time_ms: Option<u64>,
     duration_ms: Option<u64>,
+    /// The loaded URL, if the message carries the media block. Secret when it is ours: never log it.
+    content_id: Option<String>,
 }
 
 pub struct CastRenderer<S: Read + Write + Send> {
@@ -259,7 +261,7 @@ impl<S: Read + Write + Send> CastRenderer<S> {
             }
             NS_MEDIA => {
                 if kind == "MEDIA_STATUS" {
-                    self.on_media_status(&json);
+                    self.on_media_status(&json)?;
                 }
                 Ok(Some(json))
             }
@@ -285,8 +287,12 @@ impl<S: Read + Write + Send> CastRenderer<S> {
         Ok(())
     }
 
-    fn on_media_status(&mut self, json: &Value) {
+    fn on_media_status(&mut self, json: &Value) -> Result<(), RendererError> {
         for entry in media_entries(json) {
+            if self.is_foreign(&entry) {
+                self.taken_over = true;
+                return Err(RendererError::TakenOver);
+            }
             if entry.media_session_id.is_none() || entry.media_session_id != self.media_session_id {
                 continue;
             }
@@ -297,6 +303,25 @@ impl<S: Read + Write + Send> CastRenderer<S> {
             self.ended =
                 matches!(state, TransportState::Finished | TransportState::Failed).then_some(state);
         }
+        Ok(())
+    }
+
+    /// Another sender's media in our receiver app: running in another media session, and not served
+    /// by our proxy (all our URLs share its origin, also one whose LOAD was answered too late).
+    fn is_foreign(&self, entry: &MediaEntry) -> bool {
+        // Until our own media is confirmed, whatever is there is simply replaced by our load.
+        if self.media_session_id.is_none()
+            || entry.media_session_id.is_none()
+            || entry.media_session_id == self.media_session_id
+        {
+            return false;
+        }
+        // IDLE: an interrupted or finished session, such as one our load has just replaced.
+        !matches!(entry.player_state.as_deref(), None | Some("IDLE"))
+            && matches!(
+                (&entry.content_id, &self.current_url),
+                (Some(theirs), Some(ours)) if origin(theirs) != origin(ours)
+            )
     }
 
     /// Sends a request and waits for the message that carries its `requestId`.
@@ -425,24 +450,29 @@ impl<S: Read + Write + Send> Renderer for CastRenderer<S> {
         if let Some(session) = self.media_session_id {
             fields.insert("mediaSessionId".into(), session.into());
         }
-        let reply = self.media_request("GET_STATUS", fields)?;
+        let reply = match self.media_request("GET_STATUS", fields) {
+            // The receiver no longer knows our media session, which also happens when another
+            // sender loads its own: ask for whatever plays now, so that the takeover is seen.
+            Err(RendererError::Rejected(_)) if self.media_session_id.is_some() => {
+                self.media_request("GET_STATUS", Map::new())?
+            }
+            reply => reply?,
+        };
         let entries = media_entries(&reply);
-        let first = entries.first();
-        if let Some(entry) = first {
-            if self.media_session_id.is_none() {
-                self.media_session_id = entry.media_session_id;
-            }
-            if entry.duration_ms.is_some() {
-                self.duration_ms = entry.duration_ms;
-            }
+        // Other media sessions are not the track the player asked for.
+        let ours = entries
+            .iter()
+            .find(|e| e.media_session_id.is_some() && e.media_session_id == self.media_session_id);
+        if let Some(duration_ms) = ours.and_then(|e| e.duration_ms) {
+            self.duration_ms = Some(duration_ms);
         }
-        let state = match first {
+        let state = match ours {
             Some(entry) => entry_state(entry),
             None => self.ended.unwrap_or(TransportState::Stopped),
         };
         Ok(RendererStatus {
             state,
-            position_ms: first.and_then(|e| e.current_time_ms),
+            position_ms: ours.and_then(|e| e.current_time_ms),
             duration_ms: self.duration_ms,
             current_url: self.current_url.clone(),
             volume: self.volume,
@@ -637,8 +667,18 @@ fn media_entries(json: &Value) -> Vec<MediaEntry> {
             idle_reason: text(entry, "idleReason"),
             current_time_ms: entry.get("currentTime").and_then(seconds_to_ms),
             duration_ms: entry.pointer("/media/duration").and_then(seconds_to_ms),
+            content_id: entry
+                .pointer("/media/contentId")
+                .and_then(Value::as_str)
+                .map(str::to_string),
         })
         .collect()
+}
+
+/// `scheme://host:port` of a URL.
+fn origin(url: &str) -> &str {
+    let host = url.find("://").map_or(0, |i| i + 3);
+    url[host..].find('/').map_or(url, |i| &url[..host + i])
 }
 
 fn entry_state(entry: &MediaEntry) -> TransportState {

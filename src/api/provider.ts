@@ -396,6 +396,15 @@ export class ProviderError extends Error {
   }
 }
 
+/** Statuses that mean "not right now": a proxy in front of a stopped server, a server still starting. */
+const TEMPORARY_STATUS = new Set([408, 429, 502, 503, 504]);
+
+/** Whether the server could not be reached, as opposed to it answering with an error. */
+export const isUnreachable = (error: ProviderError): boolean =>
+  error.kind === "network" ||
+  error.kind === "timeout" ||
+  (error.kind === "server" && TEMPORARY_STATUS.has(error.code ?? 0));
+
 /** Result of probing a URL before login. */
 export interface ServerProbe {
   kind: ServerKind;

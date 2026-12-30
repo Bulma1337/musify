@@ -2,7 +2,8 @@
 //!
 //! Talks to the local Discord client over its IPC pipe (`\\.\pipe\discord-ipc-N` on Windows, a Unix
 //! socket elsewhere). A worker thread owns the connection, reconnects when Discord starts later and
-//! sends at most one update per second (Discord allows five per 20 s), always the newest one.
+//! sends at most one update per second (Discord allows five per 20 s), always the newest one. A
+//! presence on show is repeated now and then, so a restarted Discord gets it again.
 
 use std::io::{Read, Write};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -137,7 +138,8 @@ fn text(value: &str) -> String {
     t
 }
 
-fn activity(p: &Presence, now_ms: u64) -> Value {
+/// `at_ms`: when the presence's position was true.
+fn activity(p: &Presence, at_ms: u64) -> Value {
     let mut assets = serde_json::Map::new();
     assets.insert(
         "large_image".into(),
@@ -158,7 +160,7 @@ fn activity(p: &Presence, now_ms: u64) -> Value {
     if p.playing
         && let Some(duration) = p.duration_ms.filter(|d| *d > 0)
     {
-        let start = now_ms.saturating_sub(p.position_ms.min(duration));
+        let start = at_ms.saturating_sub(p.position_ms.min(duration));
         activity["timestamps"] = json!({ "start": start, "end": start + duration });
     }
     activity
@@ -171,8 +173,12 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
+/// A presence and when its position was true (Unix ms, taken as it arrives), so the progress bar
+/// stays right however late it is sent. `None` clears the activity.
+type Update = Option<(Presence, u64)>;
+
 pub struct DiscordState {
-    tx: Sender<Option<Presence>>,
+    tx: Sender<Update>,
 }
 
 impl DiscordState {
@@ -187,78 +193,130 @@ impl DiscordState {
     }
 }
 
-fn run(rx: &Receiver<Option<Presence>>) {
-    let mut connection: Option<Connection> = None;
-    // `Some(x)`: an update to send (`x` = None clears the activity).
-    let mut pending: Option<Option<Presence>> = None;
-    let mut last_sent = Instant::now() - MIN_INTERVAL;
-    let mut retry_at = Instant::now();
-    loop {
-        let wait = if pending.is_some() {
-            MIN_INTERVAL
-                .saturating_sub(last_sent.elapsed())
-                .max(Duration::from_millis(50))
+struct Worker {
+    connection: Option<Connection>,
+    /// The newest update, kept after sending for a Discord that restarts.
+    latest: Update,
+    /// `latest` still has to be sent.
+    pending: bool,
+    last_sent: Instant,
+    retry_at: Instant,
+}
+
+impl Worker {
+    fn new(now: Instant) -> Self {
+        Self {
+            connection: None,
+            latest: None,
+            pending: false,
+            last_sent: now - MIN_INTERVAL,
+            retry_at: now,
+        }
+    }
+
+    fn update(&mut self, update: Update) {
+        self.latest = update;
+        self.pending = true;
+    }
+
+    /// A shown presence is repeated: the only way to notice that Discord restarted.
+    fn keeps_alive(&self) -> bool {
+        self.connection.is_some() && self.latest.is_some()
+    }
+
+    /// How long to sleep without news.
+    fn wait(&self, now: Instant) -> Duration {
+        let since = now.saturating_duration_since(self.last_sent);
+        let wait = if self.pending {
+            let wait = MIN_INTERVAL.saturating_sub(since);
+            if self.connection.is_some() {
+                wait
+            } else {
+                // Without a connection nothing happens before the next attempt.
+                wait.max(self.retry_at.saturating_duration_since(now))
+            }
+        } else if self.keeps_alive() {
+            RETRY.saturating_sub(since)
         } else {
             Duration::from_secs(60)
         };
-        match rx.recv_timeout(wait) {
-            Ok(update) => {
-                pending = Some(update);
+        wait.max(Duration::from_millis(50))
+    }
+
+    /// Sends what is due, connecting first with `open` if needed.
+    fn step(&mut self, now: Instant, open: impl FnOnce() -> std::io::Result<Connection>) {
+        let since = now.saturating_duration_since(self.last_sent);
+        if self.keeps_alive() && since >= RETRY {
+            self.pending = true;
+        }
+        if !self.pending || since < MIN_INTERVAL {
+            return;
+        }
+        if self.connection.is_none() {
+            // Nothing to clear: closing the pipe removed the activity, and while the presence is
+            // switched off there is no reason to connect at all.
+            if self.latest.is_none() {
+                self.pending = false;
+                return;
+            }
+            if now < self.retry_at {
+                return;
+            }
+            match open() {
+                Ok(c) => self.connection = Some(c),
+                Err(_) => {
+                    self.retry_at = now + RETRY;
+                    return;
+                }
+            }
+        }
+        let Some(conn) = self.connection.as_mut() else {
+            return;
+        };
+        let payload = self.latest.as_ref().map(|(p, at)| activity(p, *at));
+        self.last_sent = now;
+        match conn.set_activity(payload) {
+            Ok(()) => self.pending = false,
+            Err(_) => {
+                // Discord was closed or restarted: reconnect for the next attempt.
+                self.connection = None;
+                self.pending = true;
+                self.retry_at = now + RETRY;
+            }
+        }
+    }
+}
+
+fn run(rx: &Receiver<Update>) {
+    let mut worker = Worker::new(Instant::now());
+    loop {
+        match rx.recv_timeout(worker.wait(Instant::now())) {
+            Ok(mut update) => {
                 // Take everything queued: only the newest state matters.
                 while let Ok(newer) = rx.try_recv() {
-                    pending = Some(newer);
+                    update = newer;
                 }
+                worker.update(update);
             }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return,
         }
-        let Some(update) = pending.clone() else {
-            continue;
-        };
-        if last_sent.elapsed() < MIN_INTERVAL {
-            continue;
-        }
-        if connection.is_none() {
-            if Instant::now() < retry_at {
-                continue;
-            }
-            match Connection::open(CLIENT_ID) {
-                Ok(c) => connection = Some(c),
-                Err(_) => {
-                    retry_at = Instant::now() + RETRY;
-                    // Nothing to clear while Discord is closed.
-                    if update.is_none() {
-                        pending = None;
-                    }
-                    continue;
-                }
-            }
-        }
-        let Some(conn) = connection.as_mut() else {
-            continue;
-        };
-        let payload = update.as_ref().map(|p| activity(p, now_ms()));
-        last_sent = Instant::now();
-        match conn.set_activity(payload) {
-            Ok(()) => pending = None,
-            Err(_) => {
-                // Discord was closed or restarted: reconnect for the next attempt.
-                connection = None;
-                retry_at = Instant::now() + RETRY;
-            }
-        }
+        worker.step(Instant::now(), || Connection::open(CLIENT_ID));
     }
 }
 
 /// Shows the presence, or clears it with `None`.
 #[tauri::command]
 pub fn discord_presence(state: tauri::State<'_, DiscordState>, presence: Option<Presence>) {
-    let _ = state.tx.send(presence);
+    let _ = state.tx.send(presence.map(|p| (p, now_ms())));
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use parking_lot::Mutex;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     fn presence(playing: bool) -> Presence {
         Presence {
@@ -306,5 +364,97 @@ mod tests {
         let (op, value) = read_frame(&mut buffer).unwrap();
         assert_eq!(op, OP_FRAME);
         assert_eq!(value["a"], 1);
+    }
+
+    /// A Discord pipe that keeps what was written and accepts everything until it is `gone`.
+    #[derive(Clone, Default)]
+    struct FakeDiscord {
+        written: Arc<Mutex<Vec<u8>>>,
+        gone: Arc<AtomicBool>,
+        reply: std::io::Cursor<Vec<u8>>,
+    }
+
+    impl Write for FakeDiscord {
+        fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+            if self.gone.load(Ordering::SeqCst) {
+                return Err(std::io::ErrorKind::BrokenPipe.into());
+            }
+            self.written.lock().extend_from_slice(data);
+            Ok(data.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl Read for FakeDiscord {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if self.reply.position() == self.reply.get_ref().len() as u64 {
+                self.reply = Default::default();
+                write_frame(&mut self.reply, OP_FRAME, &json!({}))?;
+                self.reply.set_position(0);
+            }
+            self.reply.read(buf)
+        }
+    }
+
+    impl FakeDiscord {
+        fn connect(&self) -> std::io::Result<Connection> {
+            Ok(Connection {
+                pipe: Box::new(self.clone()),
+                nonce: 0,
+            })
+        }
+
+        /// The activities sent so far.
+        fn activities(&self) -> Vec<Value> {
+            let written = self.written.lock().clone();
+            let mut written = std::io::Cursor::new(written);
+            std::iter::from_fn(|| read_frame(&mut written).ok())
+                .map(|(_, body)| body["args"]["activity"].clone())
+                .collect()
+        }
+    }
+
+    fn closed() -> std::io::Result<Connection> {
+        Err(std::io::Error::other("Discord is not running"))
+    }
+
+    #[test]
+    fn a_late_update_keeps_the_time_of_its_position() {
+        let t0 = Instant::now();
+        let discord = FakeDiscord::default();
+        let mut worker = Worker::new(t0);
+        worker.update(Some((presence(true), 1_000_000)));
+        worker.step(t0, closed);
+        // Nothing to do before the next attempt, so the thread sleeps until then.
+        assert_eq!(worker.wait(t0), RETRY);
+        worker.step(t0 + Duration::from_secs(120), || discord.connect());
+        assert_eq!(discord.activities()[0]["timestamps"]["start"], 970_000);
+    }
+
+    #[test]
+    fn a_restarted_discord_gets_the_presence_again() {
+        let t0 = Instant::now();
+        let first = FakeDiscord::default();
+        let second = FakeDiscord::default();
+        let mut worker = Worker::new(t0);
+        worker.update(Some((presence(true), 1_000_000)));
+        worker.step(t0, || first.connect());
+        assert_eq!(worker.wait(t0), RETRY);
+        first.gone.store(true, Ordering::SeqCst);
+        worker.step(t0 + RETRY, closed);
+        worker.step(t0 + RETRY * 2, || second.connect());
+        assert_eq!(second.activities(), first.activities());
+    }
+
+    #[test]
+    fn a_clear_does_not_connect() {
+        let t0 = Instant::now();
+        let mut worker = Worker::new(t0);
+        worker.update(None);
+        worker.step(t0, || panic!("nothing to show"));
+        assert_eq!(worker.wait(t0), Duration::from_secs(60));
     }
 }
