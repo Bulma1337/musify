@@ -9,6 +9,7 @@ $data = "$env:APPDATA\io.github.bulma1337.musify"
 $local = "$env:LOCALAPPDATA\io.github.bulma1337.musify"
 $startMenu = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Musify.lnk"
 $desktop = "$([Environment]::GetFolderPath('Desktop'))\Musify.lnk"
+$login = 'server:test.io.github.bulma1337.musify'
 $uninstall = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Musify'
 
 function Test-That([string]$What, [bool]$Ok) {
@@ -28,7 +29,8 @@ function Invoke-Setup([string]$Path, [string[]]$Options) {
 }
 
 # Installs a published version 1 with something of the user's in its folders and updates it. With
-# -Start it runs once before: 1.2.3 then copies what only its browser engine knew.
+# -Start it runs once before: 1.2.3 then copies what only its browser engine knew. It does so when
+# somebody is signed in, so there is a server that cannot be reached: Musify opens offline.
 function Test-Update([string]$From, [switch]$Start) {
   Write-Host "--- update from $From"
   $old = New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\old-$From"
@@ -41,9 +43,12 @@ function Test-Update([string]$From, [switch]$Start) {
   Set-Content "$local\EBWebView\Default\old" 'x'
   Remove-Item $desktop -ErrorAction SilentlyContinue
   if ($Start) {
+    Set-Content "$data\servers.json" '{"servers":[{"id":"test","kind":"subsonic","name":"Test","url":"http://127.0.0.1:9","username":"test","addedAt":"2026-01-01T00:00:00.000Z"}],"activeServerId":"test"}'
+    cmdkey "/generic:$login" '/user:server:test' '/pass:test' | Out-Null
     Start-Process $exe
     for ($i = 0; $i -lt 120 -and -not (Test-Path "$data\webview.json"); $i++) { Start-Sleep -Milliseconds 500 }
     Test-That 'it copied its panel sizes for version 2' (Test-Path "$data\webview.json")
+    Get-Content "$data\webview.json"
   }
 
   # As the updater of version 1 starts it.
@@ -62,6 +67,8 @@ function Test-Update([string]$From, [switch]$Start) {
   if ($Start) {
     Test-That 'with its whole folder' (-not (Test-Path "$local\EBWebView"))
     Test-That 'the copy is still there' (Test-Path "$data\webview.json")
+    Test-That 'the server is still there' ((Get-Content "$data\servers.json" -Raw) -match '127\.0\.0\.1:9')
+    Test-That 'and its password' ((cmdkey "/list:$login" | Out-String) -match 'User: server:test')
   }
 }
 function Uninstall-Musify {
