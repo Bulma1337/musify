@@ -129,6 +129,11 @@ impl Images {
         cx.set_global(Current(entity));
     }
 
+    /// For cached views: they are only drawn again if they observe it.
+    pub fn entity(cx: &App) -> Option<Entity<Self>> {
+        cx.try_global::<Current>().map(|current| current.0.clone())
+    }
+
     /// The picture, or what is known about it; starts loading it if necessary. The view that asks is
     /// drawn again when it has arrived.
     pub fn get(key: &ImageKey, cx: &mut App) -> ImageState {

@@ -16,7 +16,6 @@ mod lyrics_sidecar;
 pub mod manager;
 mod offline_provider;
 mod paths;
-mod provider_hooks;
 mod specs;
 mod storage;
 mod store;
@@ -49,7 +48,6 @@ pub use collections::{
 };
 pub use offline_provider::OfflineProvider;
 pub use paths::TrackLayout;
-pub use provider_hooks::decorate_provider;
 pub use specs::{
     AlbumSnapshot, CollectionSnapshot, CollectionSpec, FAVORITES_ID, album_spec, favorites_spec,
     fetch_collection_spec, playlist_spec, sort_favorites,

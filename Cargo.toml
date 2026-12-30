@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["app", "crates/musify-audio", "crates/musify-cast", "crates/musify-core", "crates/musify-ui"]
+members = ["app", "crates/*"]
 # The former Tauri shell, kept only until the native app has replaced it.
 exclude = ["src-tauri"]
 
@@ -13,6 +13,7 @@ repository = "https://github.com/Bulma1337/musify"
 musify-audio = { path = "crates/musify-audio" }
 musify-cast = { path = "crates/musify-cast" }
 musify-core = { path = "crates/musify-core" }
+musify-platform = { path = "crates/musify-platform" }
 musify-ui = { path = "crates/musify-ui" }
 crossbeam-channel = "0.5"
 futures = "0.3"

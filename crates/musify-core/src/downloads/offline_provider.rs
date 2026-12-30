@@ -207,14 +207,22 @@ impl OfflineProvider {
             .db()
             .with(|c| store::server_covers(c, &server.id))?;
         Ok(Self {
+            covers,
+            ..Self::empty(server, downloads)
+        })
+    }
+
+    /// Without the saved covers, and with nothing in it if the downloads could not be loaded.
+    pub fn empty(server: ServerConfig, downloads: Downloads) -> Self {
+        Self {
             server,
             capabilities: Capabilities {
                 top_tracks: true,
                 ..Capabilities::default()
             },
             downloads,
-            covers,
-        })
+            covers: HashMap::new(),
+        }
     }
 
     fn library(&self) -> Library {

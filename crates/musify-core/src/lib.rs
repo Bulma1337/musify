@@ -3,6 +3,7 @@
 pub mod auto_playlists;
 pub mod color;
 pub mod cover_match;
+pub mod covers;
 pub mod custom_covers;
 pub mod db;
 pub mod downloads;

@@ -24,7 +24,7 @@ pub mod tooltip;
 pub mod virtual_rows;
 
 pub use button::{Button, ButtonSize, ButtonVariant, IconButton};
-pub use controls::{Choice, RangeSlider, Segmented, Slider, Spinner, Switch};
+pub use controls::{Choice, ProgressRing, RangeSlider, Segmented, Slider, Spinner, Switch};
 pub use dialog::{Confirm, Dialog, close_dialog, confirm, open_dialog};
 pub use drag::{DragArea, DragEvent, DragPhase};
 pub use field::{InputEvent, InputState, TextField, TextInput, text_input};

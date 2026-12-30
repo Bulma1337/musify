@@ -1,0 +1,17 @@
+[package]
+name = "musify-platform"
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+license-file = "../../LICENSE"
+description = "What Musify needs from Windows beyond the UI toolkit"
+publish = false
+
+[dependencies]
+log.workspace = true
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }

@@ -29,6 +29,11 @@ pub fn cache_dir() -> PathBuf {
     base("LOCALAPPDATA").join(identifier())
 }
 
+/// The file a `file:` URL names, such as a cover saved with a download.
+pub fn from_file_url(url: &str) -> Option<PathBuf> {
+    url::Url::parse(url).ok()?.to_file_path().ok()
+}
+
 /// Moves the data of the app from before its rename to the new folders, once. Runs before anything
 /// opens a file in them.
 pub fn move_old_data() {

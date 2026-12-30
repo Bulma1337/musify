@@ -45,6 +45,19 @@ pub fn run_cover(job: impl FnOnce() + Send + 'static) {
 
 /// Runs `job` after the ones given here before: reports to the server must not overtake each other.
 pub fn run_ordered(job: impl FnOnce() + Send + 'static) {
-    static POOL: OnceLock<Sender<Job>> = OnceLock::new();
-    let _ = POOL.get_or_init(|| pool("reports", 1)).send(Box::new(job));
+    static REPORTS: OnceLock<Ordered> = OnceLock::new();
+    REPORTS.get_or_init(|| Ordered::new("reports")).run(job);
+}
+
+/// A thread of its own for jobs that have to run one after the other.
+pub struct Ordered(Sender<Job>);
+
+impl Ordered {
+    pub fn new(name: &'static str) -> Self {
+        Self(pool(name, 1))
+    }
+
+    pub fn run(&self, job: impl FnOnce() + Send + 'static) {
+        let _ = self.0.send(Box::new(job));
+    }
 }

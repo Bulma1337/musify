@@ -1,19 +1,20 @@
 //! Slider, switch, choice pills and the spinner.
 
+use std::f32::consts::TAU;
 use std::rc::Rc;
 use std::sync::OnceLock;
 use std::time::Instant;
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, ElementId, KeyDownEvent, Role, SharedString, StyleRefinement, Window, div,
-    relative,
+    AnyElement, App, Bounds, ElementId, Hsla, KeyDownEvent, PathBuilder, Role, SharedString,
+    StyleRefinement, Window, canvas, div, fill, point, relative, size,
 };
 
 use crate::drag::{DragArea, DragPhase};
 use crate::icon::icon;
 use crate::icon_names::Icon;
-use crate::motion::{Interaction, QUICK, transition};
+use crate::motion::{Interaction, QUICK, transition, transition_to};
 use crate::text::TypeExt as _;
 use crate::theme::{self, ThemeExt as _, mix, shadow_sm, u};
 
@@ -59,6 +60,69 @@ impl RenderOnce for Spinner {
                     .left_0()
                     .child(icon(Icon::SpinnerArc).size(self.size).turn(turn)),
             )
+    }
+}
+
+/// Ring that fills up with a progress of 0…1, with a small stop square inside. In the accent color.
+#[derive(IntoElement)]
+pub struct ProgressRing {
+    id: ElementId,
+    progress: f32,
+    size: f32,
+}
+
+impl ProgressRing {
+    pub fn new(id: impl Into<ElementId>, progress: f32, size: f32) -> Self {
+        Self {
+            id: id.into(),
+            progress,
+            size,
+        }
+    }
+}
+
+impl RenderOnce for ProgressRing {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let target = self.progress.clamp(0.04, 1.);
+        let shown = transition_to((self.id, "progress"), target, 300, window, cx);
+        let color = cx.accent().base;
+        canvas(
+            |_, _, _| {},
+            move |bounds, (), window, _| {
+                // Drawn on a field of 24 × 24.
+                let unit = bounds.size.width / 24.;
+                let center = bounds.center();
+                let ring = |share: f32, color: Hsla, window: &mut Window| {
+                    let mut path = PathBuilder::stroke(unit * 2.5);
+                    let steps = (share * 64.).ceil().max(1.) as usize;
+                    for step in 0..=steps {
+                        let turn = share * step as f32 / steps as f32;
+                        let (sin, cos) = (turn * TAU).sin_cos();
+                        let at = center + point(unit * 10. * sin, unit * -10. * cos);
+                        if step == 0 {
+                            path.move_to(at);
+                        } else {
+                            path.line_to(at);
+                        }
+                    }
+                    if let Ok(path) = path.build() {
+                        window.paint_path(path, color);
+                    }
+                };
+                ring(1., color.opacity(0.25), window);
+                ring(shown, color, window);
+                for turn in [0., shown] {
+                    let (sin, cos) = (turn * TAU).sin_cos();
+                    let at = center + point(unit * 10. * sin, unit * -10. * cos);
+                    let cap = Bounds::centered_at(at, size(unit * 2.5, unit * 2.5));
+                    window.paint_quad(fill(cap, color).corner_radii(unit * 1.25));
+                }
+                let stop = Bounds::centered_at(center, size(unit * 6., unit * 6.));
+                window.paint_quad(fill(stop, color).corner_radii(unit));
+            },
+        )
+        .flex_none()
+        .size(u(self.size))
     }
 }
 
