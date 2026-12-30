@@ -30,8 +30,20 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/cache/restore@v5
+        id: exe
+        with:
+          path: target/release/musify.exe
+          key: exe-${{ hashFiles('app/**', 'crates/**', 'assets/**', 'Cargo.toml', 'Cargo.lock') }}
       - uses: Swatinem/rust-cache@v2
+        if: steps.exe.outputs.cache-hit != 'true'
       - run: cargo build --release -p musify
+        if: steps.exe.outputs.cache-hit != 'true'
+      - uses: actions/cache/save@v5
+        if: steps.exe.outputs.cache-hit != 'true'
+        with:
+          path: target/release/musify.exe
+          key: ${{ steps.exe.outputs.cache-primary-key }}
       - run: packaging/windows/build.ps1
         shell: pwsh
       - name: Install version 1, update it, remove it

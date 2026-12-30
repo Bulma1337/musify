@@ -11,8 +11,8 @@ $startMenu = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Musify.lnk"
 $desktop = "$([Environment]::GetFolderPath('Desktop'))\Musify.lnk"
 $uninstall = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Musify'
 
-function Test-That([string]$What, [bool]$True) {
-  if (-not $True) { throw "NOT: $What" }
+function Test-That([string]$What, [bool]$Ok) {
+  if (-not $Ok) { throw "NOT: $What" }
   Write-Host "ok: $What"
 }
 function Get-ShortcutId([string]$Path) {
@@ -21,6 +21,8 @@ function Get-ShortcutId([string]$Path) {
 }
 function Invoke-Setup([string]$Path, [string[]]$Options) {
   $process = Start-Process $Path -ArgumentList $Options -PassThru
+  # Without the handle PowerShell forgets the exit code.
+  $null = $process.Handle
   if (-not $process.WaitForExit(180000)) { throw "$Path hangs" }
   Test-That "$(Split-Path $Path -Leaf) $Options ends with 0 (was $($process.ExitCode))" ($process.ExitCode -eq 0)
 }
