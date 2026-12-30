@@ -130,7 +130,10 @@ pub fn start(bell: Bell, mut events: Events, window: &mut Window, cx: &mut App) 
             this.active = window.is_window_active();
         })
         .detach();
-        System::new(native, bell, cx)
+        let mut system = System::new(native, bell, cx);
+        // Not at all when started in the corner of the taskbar.
+        system.active = window.is_window_active();
+        system
     });
     cx.set_global(GlobalSystem(system));
     window.on_window_should_close(cx, |_, cx| close_requested(cx));
@@ -303,7 +306,7 @@ impl System {
             },
             presence: (false, false),
             looking_up: None,
-            active: true,
+            active: false,
             quitting: false,
         };
         let models = cx.global::<Models>().clone();
