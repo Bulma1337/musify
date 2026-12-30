@@ -1,3 +1,6 @@
+mod folder;
+mod item;
+
 use gpui::prelude::*;
 use gpui::{Context, Window, div};
 use musify_ui::*;

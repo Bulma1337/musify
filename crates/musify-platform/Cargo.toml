@@ -8,10 +8,37 @@ description = "What Musify needs from Windows beyond the UI toolkit"
 publish = false
 
 [dependencies]
+base64 = "0.22"
+crossbeam-channel.workspace = true
+image.workspace = true
 log.workspace = true
+minisign-verify = "0.3"
+musify-core.workspace = true
+parking_lot.workspace = true
+raw-window-handle = "0.6"
+semver = "1"
+serde.workspace = true
+serde_json.workspace = true
+# Media keys and the system's media overlay, taskbar corner icon: the same crates as in version 1.
+souvlaki = "0.8"
+thiserror.workspace = true
+tray-icon = { version = "0.25", default-features = false }
 windows = { workspace = true, features = [
+    "Data_Xml_Dom",
+    "UI_Notifications",
     "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_System_Com",
+    "Win32_System_DataExchange",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_UI_Controls",
     "Win32_UI_HiDpi",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
+
+[dev-dependencies]
+tempfile = "3"

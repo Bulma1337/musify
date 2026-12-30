@@ -5,13 +5,15 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock};
 
-use gpui::App;
+use gpui::{App, Global};
+use musify_core::equalizer::actions::EqMemory;
 use musify_core::i18n::{t, t_with};
 use musify_core::io;
 use musify_core::model::{Playlist, PlaylistDetail, StarrableKind, Track, Tracks};
 use musify_core::player::{ContextKind, PlayContext, remote};
 use musify_core::provider::{ErrorKind, MusicProvider, PlaylistChanges, ProviderError, Result};
 use musify_core::reorder::move_items;
+use musify_core::settings::Settings;
 use musify_ui::{toast, toast_error};
 
 use super::data::{self, error_text, playlist_name};
@@ -401,4 +403,21 @@ pub fn remove_from_playlist(shown: &PlaylistDetail, positions: Vec<usize>, cx: &
 pub fn with_session(cx: &App, call: impl FnOnce(&musify_core::session::Session) + Send + 'static) {
     let session = cx.services().session.clone();
     io::run(move || call(&session));
+}
+
+/// What the equalizer remembers while the app runs: the bands of the other modes.
+#[derive(Default)]
+struct EqualizerMemory(EqMemory);
+
+impl Global for EqualizerMemory {}
+
+/// Changes the equalizer with the functions of `musify_core::equalizer`: saved and heard at once.
+pub fn change_equalizer<R>(
+    cx: &mut App,
+    change: impl FnOnce(&mut Settings, &mut EqMemory) -> R,
+) -> R {
+    let mut memory = std::mem::take(cx.default_global::<EqualizerMemory>());
+    let result = cx.update_settings(|settings| change(settings, &mut memory.0));
+    cx.set_global(memory);
+    result
 }

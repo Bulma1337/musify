@@ -4,18 +4,26 @@
 use std::time::Duration;
 
 use gpui::App;
+use musify_audio::api::DeviceInfo;
+use musify_core::auto_playlists::{self, AutoPlaylist, AutoRef, auto_slug};
+use musify_core::history::ranges::{StatsRange, range_bounds, range_key};
+use musify_core::history::{HistoryError, Summary};
 use musify_core::i18n::{t, t_with};
 use musify_core::model::*;
-use musify_core::provider::ProviderError;
+use musify_core::provider::{ErrorKind, ProviderError};
 use musify_core::session::error_text as text_of;
 
 use super::{AppState as _, Query, queries};
 
 /// Library data changes rarely.
 pub const STALE: Duration = Duration::from_secs(5 * 60);
+/// The history changes with everything played; then "history/" is loaded again anyway.
+const HISTORY: Duration = Duration::from_secs(60);
 const HOUR: Duration = Duration::from_secs(60 * 60);
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
+/// Albums of a shelf on the home page.
+pub const SHELF_ALBUMS: u32 = 24;
 const TOP_TRACKS: u32 = 10;
 
 /// What to tell the user about a failed request.
@@ -147,5 +155,86 @@ pub fn search(text: &str, cx: &mut App) -> Query<SearchResult> {
             offset: None,
         };
         fetch.provider.search(&text, limits)
+    })
+}
+
+// --- From the listening history on this computer --------------------------------------------------
+
+fn now_ms() -> i64 {
+    chrono::Local::now().timestamp_millis()
+}
+
+fn history_error(error: HistoryError) -> ProviderError {
+    ProviderError::new(ErrorKind::InvalidResponse, error.to_string())
+}
+
+/// Listening statistics of a range, with top lists of at most `top` entries.
+pub fn stats(range: StatsRange, top: u32, cx: &mut App) -> Query<Summary> {
+    let name = format!("history/stats/{}/{top}", range_key(range));
+    cx.query(name, HISTORY, move |fetch| {
+        let bounds = range_bounds(range, now_ms());
+        let server = &fetch.provider.server().id;
+        let history = &fetch.services.history;
+        history
+            .summary(server, bounds.from, bounds.to, top)
+            .map_err(history_error)
+    })
+}
+
+/// Calendar years with listening history, ascending.
+pub fn history_years(cx: &mut App) -> Query<Vec<i32>> {
+    cx.query("history/years", HISTORY, |fetch| {
+        let server = &fetch.provider.server().id;
+        fetch.services.history.years(server).map_err(history_error)
+    })
+}
+
+/// Days since the first listening, counting both ends (0 without history).
+pub fn history_days(cx: &mut App) -> Query<i64> {
+    cx.query("history/days", HISTORY, |fetch| {
+        let server = &fetch.provider.server().id;
+        auto_playlists::history_days(&fetch.services.history, server, now_ms())
+            .map_err(history_error)
+    })
+}
+
+/// The tracks of an automatic playlist. The first load may take a while: the server is asked for
+/// each track.
+pub fn auto_playlist(auto: AutoRef, cx: &mut App) -> Query<AutoPlaylist> {
+    let name = format!("history/auto/{}", auto_slug(auto));
+    cx.query(name, HISTORY, move |fetch| {
+        let (provider, history) = (&*fetch.provider, &fetch.services.history);
+        auto_playlists::load_auto_playlist(provider, history, auto, now_ms()).map_err(history_error)
+    })
+}
+
+/// The automatic playlists to show on the home page: switched on, and with enough history.
+pub fn available_auto_playlists(cx: &mut App) -> Query<Vec<AutoRef>> {
+    let prefs = cx.settings().auto_playlists;
+    let most_played = album_list(AlbumListType::MostPlayed, SHELF_ALBUMS, cx);
+    let server_has_plays = most_played.data.is_some_and(|albums| !albums.is_empty());
+    let name = format!("history/available/{prefs:?}/{server_has_plays}");
+    cx.query(name, HISTORY, move |fetch| {
+        let server = &fetch.provider.server().id;
+        let history = &fetch.services.history;
+        auto_playlists::available_auto_playlists(
+            history,
+            server,
+            &prefs,
+            server_has_plays,
+            now_ms(),
+        )
+        .map_err(history_error)
+    })
+}
+
+// --- This computer --------------------------------------------------------------------------------
+
+/// The output devices, the default one first, then by name. `cx.invalidate("devices")` looks again.
+pub fn output_devices(cx: &mut App) -> Query<Vec<DeviceInfo>> {
+    cx.query("devices", Duration::ZERO, |fetch| {
+        let mut devices = fetch.services.engine.list_devices();
+        devices.sort_by_key(|device| (!device.is_default, device.name.to_lowercase()));
+        Ok(devices)
     })
 }

@@ -17,6 +17,8 @@ mod settings;
 
 pub mod actions;
 pub mod data;
+pub mod lyrics;
+pub mod updates;
 pub mod window;
 
 use std::sync::Arc;
@@ -169,6 +171,17 @@ pub fn follow<V: 'static>(cx: &mut Context<V>) {
 pub fn follow_router<V: 'static>(cx: &mut Context<V>) {
     let router = cx.global::<Models>().router.clone();
     cx.observe(&router, |_, _, cx| cx.notify()).detach();
+}
+
+/// Calls `left` after every change of the page. Pages that were left are kept for the way back, so
+/// what must not go on without them ends here (compare the route or `router().entry()`).
+pub fn on_navigate<V: 'static>(
+    cx: &mut Context<V>,
+    left: impl Fn(&mut V, &mut Context<V>) + 'static,
+) {
+    let router = cx.global::<Models>().router.clone();
+    cx.observe(&router, move |view, _, cx| left(view, cx))
+        .detach();
 }
 
 /// Draws the view again whenever the playback position moves (several times per second).

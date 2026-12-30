@@ -50,3 +50,70 @@ audio cache, and the keyring service `io.github.bulma1337.musify` with accounts 
    existing Rust code. `cargo clippy` clean, `rustfmt` style, files below about 800 lines.
 7. Dependencies: only those already in the crate's `Cargo.toml`. If one is really missing, say so in the result
    (license must be MIT/Apache/BSD/ISC/Zlib/MPL-2.0/Unicode; no GPL/LGPL).
+
+## Building the UI
+
+`app/src/pages/album.rs` is the model for a page, `app/src/media/track_list.rs` for a bigger component. Before writing
+anything look for it in `crates/musify-ui/src` (controls without knowledge of the app) and `app/src/media` (covers,
+cards, page headers, track lists, menus, download buttons). Both are complete for what the pages need.
+
+### Views and state
+
+- A **page or region** is a struct that implements `Render`, made with `cx.new(…)`. It owns its scroll position
+  (`Scroll`), text fields (`Entity<InputState>`), open tabs and so on. In `new` it calls `state::follow(cx)`; then it is
+  drawn again after every change of the app's state. Only what shows the playback position also calls
+  `state::follow_progress(cx)`, and such a part is a small view of its own.
+- A **component** without state of its own is a function returning `impl IntoElement`, or a struct with
+  `#[derive(IntoElement)]` and `RenderOnce` (builder style, like `MediaCard`). State that belongs to one place on the
+  screen: `window.use_keyed_state(id, cx, |window, cx| …)`.
+- Everything about the app is reached through `AppState` on `cx` (`cx.player()`, `cx.settings()`, `cx.update_player(|p| …)`,
+  `cx.navigate(Route::…)`); actions with messages and server calls are in `state::actions`.
+- **Loading:** `state::data::*` is called while drawing and returns a `Query` (`data`, `failed()`, `is_pending()`).
+  Nothing blocks: work goes through `cx.query`, `state::background` or `actions::ask`.
+- Texts: `t("album.tracks")`, `t_with("album.tracks", &[("count", n.into())])` with the keys of `src/i18n/locales`.
+  Dates, durations, numbers: `musify_core::i18n::format`. No new text without need; a new key goes into `de.json` and
+  `en.json` and all of `extra/`, so report it instead of adding it alone.
+
+### Sizes, colors, type
+
+- Lengths are **design pixels**: `u(16.)` for styles (scales with the zoom), `upx(16., window)` where `Pixels` are
+  needed. Never `px(…)` for a design size. Borders stay `border_1()`.
+- Tailwind → here: `p-4` = `p(u(16.))` (1 step = 4 px), `text-sm` = `type_sm()` (14/20), `text-xs` `type_xs()`,
+  `text-base` `type_base()`, `text-lg` `type_lg()`, `text-xl` `type_xl()`, others `type_px(size, line)`;
+  `font-bold` = `bold()`, `extrabold()`, `semibold()`, `medium()`; `tracking-tight` = `tight()` (bold, extrabold and
+  black only); `tracking-wide/-wider/-[0.14em]` = `wide()/wider()/widest()` (bold only); `tabular-nums` = `tabular()`;
+  `rounded-md` 6 px, `rounded-lg` 8, `rounded-xl` 12, `rounded-2xl` 16, `rounded` 4. Body text is 14/21 (`text-[13px]` alone
+  has line height 1.5).
+- Colors only from `theme` (`theme::surface()`, `elevated()`, `highlight()`, `press()`, `divider()`, `text()`,
+  `subdued()`, `muted()`, `danger()`, `warning()`, `white(alpha)`, `black(alpha)`) and `cx.accent()`: `.base` for text and
+  lines, `.fill()` for areas (it can be a gradient), `.soft()`. `bg-accent` is `.bg(cx.accent().fill())`.
+- `transition-colors` and the like: `transition(id, on, duration, window, cx)` gives 0…1 for blending with `mix`, or
+  `Interaction` for hover/press with scaling. `cx.reduce_motion()` turns movement off.
+- Widths are known, not measured: `media::page_width(&scroll, window, cx)` for pages, `shell::main_width`,
+  `cx.layout().right_panel_width` … There are no media or container queries; compare with these.
+
+### What GPUI does differently
+
+- `div()` is a block; `.flex()` is a row, `.flex_col()` a column. Children of a flex row need `.min_w_0()` to shrink;
+  truncating text needs `.truncate()` on an element with limited width. Things that must not shrink: `.flex_none()`.
+- Interactive elements need an `.id(…)`, unique among siblings; in lists `("row", index)` or the item's id.
+- `.hover(|s| …)`, `.group("name")` + `.group_hover("name", |s| …)`; `invisible()/visible()` for "shown on hover".
+- No text shadow, blur, mask, transform, z-index, radial gradient; gradients have exactly two stops
+  (`linear_gradient(angle, linear_color_stop(color, 0.), linear_color_stop(color, 1.))`, CSS angles). More stops: several
+  boxes beside or above each other. What needs shapes is drawn with `canvas` and `PathBuilder`.
+- Clipping is rectangular: `overflow_hidden()` with rounded corners does not round what is inside. Give images and
+  backgrounds their own radius, or put `shell::rounded_corners` on top.
+- Clicks: `cx.stop_propagation()` in a button's handler keeps the row around it from reacting too.
+- Menus: `open_menu(Menu::new().item(…), Anchor::below(probe.bounds()) | Anchor::Point(position), window, cx)`; dialogs:
+  `open_dialog(Dialog::new(title).view(entity), window, cx)`, `confirm(…)`; messages: `toast(…)`, `toast_error(…)`.
+- Fields: `text_input(…)` makes the state, `TextField` (with label) or `TextInput` (bare) draws it; changes arrive through
+  `cx.subscribe_in(&state, window, |this, state, event: &InputEvent, window, cx| …)`.
+- Long lists: `virtual_rows` (equal heights) or `virtual_list` (known heights) inside a `scroll_area`. Pages scroll in
+  their own `scroll_area`; a page is as large as the main view (`size_full` is given).
+- Dragging: `on_drag(value, |value, offset, window, cx| …)`, `on_drag_move::<T>`, `on_drop::<T>`; tracks are dragged as
+  `media::TrackDrag`. `DragArea` for sliders and handles.
+
+### Same look, checked
+
+`target/debug/musify --shots <dir> album …` (build with `--features shots`, `MUSIFY_PROFILE=dev`) draws pages of the real
+app against the local test server and puts them beside the pictures of version 1 in `.dev/native/refs`.
