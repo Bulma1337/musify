@@ -2,7 +2,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use musify_audio::api::{
-    EngineEvent, PlaybackState, SourceLocation, TimeOffsetParam, TimeOffsetUnit, Transition,
+    EngineEvent, ErrorKind, PlaybackState, SourceLocation, TimeOffsetParam, TimeOffsetUnit,
+    Transition,
 };
 use parking_lot::Mutex;
 
@@ -568,6 +569,64 @@ fn a_rejected_track_is_reported_and_skipped() {
         EngineEvent::Error { id: Some(id), .. } if id == "a"
     )));
     assert_eq!(states(&events), vec![PlaybackState::Stopped]);
+}
+
+#[test]
+fn a_load_without_an_answer_is_reported_and_stopped() {
+    let timeout: fn() -> RendererError = || RendererError::Connection("timed out".into());
+    let failed = |events: &[SessionEvent], track_id: &str| {
+        engine(events).iter().any(|e| {
+            matches!(
+                e,
+                EngineEvent::Error { id: Some(id), kind: ErrorKind::Network, .. } if id == track_id
+            )
+        })
+    };
+    let mut h = Harness::with(Device {
+        load_error: Some(timeout),
+        ..Device::default()
+    });
+    let events = h.play(track("a", 60_000), 0);
+    assert!(failed(&events, "a"));
+    assert_eq!(states(&events), vec![PlaybackState::Stopped]);
+    assert_eq!(h.calls(), vec![Call::Stop]);
+    assert!(h.host.0.lock().valid.is_empty());
+
+    // The same when the queue moves on by itself.
+    h.device.0.lock().load_error = None;
+    h.play(track("b", 60_000), 0);
+    h.send(RemoteCommand::SetNext {
+        track: Some(track("c", 60_000)),
+    });
+    h.run(
+        1_000,
+        status(TransportState::Playing, 59_000, Some(h.url(2))),
+    );
+    h.device.0.lock().load_error = Some(timeout);
+    let events = h.run(500, status(TransportState::Finished, 0, None));
+    assert_eq!(ended(&events), vec![("b".into(), true)]);
+    assert!(failed(&events, "c"));
+    assert_eq!(states(&events), vec![PlaybackState::Stopped]);
+    assert_eq!(h.calls().last(), Some(&Call::Stop));
+}
+
+#[test]
+fn a_track_that_never_starts_is_skipped() {
+    let mut h = Harness::new();
+    h.play(track("a", 200_000), 0);
+    h.send(RemoteCommand::SetNext {
+        track: Some(track("b", 90_000)),
+    });
+    // The device accepted the track but keeps reporting stopped.
+    let events = h.run(10_000, None);
+    assert!(ended(&events).is_empty() && started(&events).is_empty());
+    let events = h.run(3_000, None);
+    assert!(engine(&events).iter().any(|e| matches!(
+        e,
+        EngineEvent::Error { id: Some(id), .. } if id == "a"
+    )));
+    assert_eq!(ended(&events), vec![("a".into(), false)]);
+    assert_eq!(started(&events), vec![("b".into(), Transition::Gapless)]);
 }
 
 #[test]

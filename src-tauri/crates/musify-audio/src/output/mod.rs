@@ -69,6 +69,9 @@ pub enum OutputEvent {
     DefaultDeviceChanged,
     /// The stream became invalid (format change in the sound control panel, …); reopen.
     StreamInvalidated,
+    /// The stream stopped for good because of a driver or device fault; reopen.
+    Failed(String),
+    /// Something to report while a stream keeps running (e.g. the fallback to shared mode).
     Error(String),
 }
 

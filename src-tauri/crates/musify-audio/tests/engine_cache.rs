@@ -3,10 +3,12 @@
 mod source_support;
 
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender};
-use musify_audio::api::{EngineCommand, EngineEvent, OutputConfig, TrackSource};
+use musify_audio::api::{
+    EngineCommand, EngineEvent, OutputConfig, PlaybackState, SourceLocation, TrackSource,
+};
 use musify_audio::engine::OutputFactory;
 use musify_audio::output::null::{NullOutput, NullPacing};
 use musify_audio::output::{OutputError, OutputEvent, OutputRequest, OutputStream};
@@ -107,4 +109,139 @@ fn cache_size_limit_and_clear_work_through_the_engine() {
         engine.clear_cache().unwrap();
         engine.cache_size() == 0
     }));
+}
+
+fn fixture_track(id: &str, file: &str) -> TrackSource {
+    TrackSource {
+        id: id.into(),
+        location: SourceLocation::Local {
+            path: PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("tests")
+                .join("fixtures")
+                .join("decode")
+                .join(file),
+        },
+        gain: None,
+        duration_hint_ms: None,
+        album_key: None,
+    }
+}
+
+/// An engine with an empty cache directory of its own.
+fn engine_with_cache(name: &str) -> (AudioEngine, PathBuf) {
+    let dir =
+        PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let engine = AudioEngine::new(EngineInit {
+        cache: CacheConfig {
+            dir: dir.clone(),
+            max_bytes: 64 * 1024 * 1024,
+        },
+        output: Box::new(NullFactory),
+    });
+    (engine, dir)
+}
+
+/// The server of the next track only fails after the current track has ended. Playback has to stop
+/// then; it used to stay "playing" in silence.
+#[test]
+fn a_next_track_that_fails_after_the_end_stops_playback() {
+    let server = TestServer::start(
+        vec![0],
+        ServerConfig {
+            fail_first: usize::MAX,
+            ..ServerConfig::default()
+        },
+    );
+    let (engine, _dir) = engine_with_cache("engine-cache-late-error");
+    let events = engine.events();
+    engine.send(EngineCommand::Play {
+        track: fixture_track("a", "gapless_p1.flac"),
+        start_ms: 0,
+        paused: false,
+    });
+    engine.send(EngineCommand::SetNext {
+        track: Some(TrackSource {
+            location: http_location(server.url("/x.flac"), "srv:x:raw"),
+            ..fixture_track("x", "")
+        }),
+    });
+
+    let mut seen: Vec<EngineEvent> = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !seen.iter().any(|e| {
+        matches!(
+            e,
+            EngineEvent::StateChanged {
+                state: PlaybackState::Stopped
+            }
+        )
+    }) {
+        assert!(Instant::now() < deadline, "never stopped: {seen:#?}");
+        if let Ok(event) = events.recv_timeout(Duration::from_millis(100)) {
+            seen.push(event);
+        }
+    }
+    let position = |pred: &dyn Fn(&EngineEvent) -> bool| seen.iter().position(pred).expect("event");
+    let a_end = position(&|e| matches!(e, EngineEvent::TrackEnded { id, .. } if id == "a"));
+    let x_error = position(&|e| matches!(e, EngineEvent::Error { id: Some(id), .. } if id == "x"));
+    assert!(a_end < x_error, "{seen:#?}");
+}
+
+/// Changing the next track cancels the download of the one queued before.
+#[test]
+fn a_superseded_next_track_is_not_downloaded_completely() {
+    // About 24 s of silence; the slow server needs 1.3 s or more for it.
+    let data_len = 4 * 1024 * 1024u32;
+    let mut wav = Vec::new();
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36 + data_len).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&2u16.to_le_bytes());
+    wav.extend_from_slice(&RATE.to_le_bytes());
+    wav.extend_from_slice(&(RATE * 4).to_le_bytes());
+    wav.extend_from_slice(&4u16.to_le_bytes());
+    wav.extend_from_slice(&16u16.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&data_len.to_le_bytes());
+    wav.resize(44 + data_len as usize, 0);
+    let slow = TestServer::start(
+        wav.clone(),
+        ServerConfig {
+            throttle: Some((32 * 1024, Duration::from_millis(10))),
+            ..ServerConfig::default()
+        },
+    );
+    let fast = TestServer::start(wav, ServerConfig::default());
+    let first = http_location(slow.url("/first.wav"), "srv:first:raw");
+    let second = http_location(fast.url("/second.wav"), "srv:second:raw");
+
+    let (engine, dir) = engine_with_cache("engine-cache-superseded");
+    // Paused: the current track stays while the next one changes.
+    engine.send(EngineCommand::Play {
+        track: fixture_track("current", "gapless_full.flac"),
+        start_ms: 0,
+        paused: true,
+    });
+    for (id, location, server) in [("first", &first, &slow), ("second", &second, &fast)] {
+        engine.send(EngineCommand::SetNext {
+            track: Some(TrackSource {
+                location: location.clone(),
+                ..fixture_track(id, "")
+            }),
+        });
+        assert!(
+            wait_until(Duration::from_secs(5), || server.requests() > 0),
+            "{id} requested"
+        );
+    }
+    // Long enough for the slow server to send all of it.
+    std::thread::sleep(Duration::from_secs(4));
+    drop(engine);
+
+    let (cache, _events) = manager(&dir, 64 * 1024 * 1024);
+    assert!(cache.is_available_offline(&second));
+    assert!(!cache.is_available_offline(&first));
 }

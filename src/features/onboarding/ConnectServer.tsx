@@ -15,8 +15,18 @@ import { serverLabel } from "./serverLabel";
 type Detection =
   | { state: "idle" }
   | { state: "checking" }
-  | { state: "found"; probe: ServerProbe }
+  /** `input` and `insecure` are what was detected: the fields may have changed since. */
+  | { state: "found"; probe: ServerProbe; input: string; insecure: boolean }
   | { state: "failed"; message: string };
+
+/** Applies the certificate switch to the typed address, so a self-signed server can be detected. */
+function applyInsecureTls(value: string, insecure: boolean) {
+  try {
+    setInsecureTls(/^https?:\/\//i.test(value) ? value : `https://${value}`, insecure);
+  } catch {
+    // invalid URL – detectServer reports it
+  }
+}
 
 /**
  * First-run / add-server screen: address, credentials, automatic server detection. With `onCancel`
@@ -43,13 +53,9 @@ export function ConnectServer({ onCancel }: { onCancel?: () => void } = {}) {
     let cancelled = false;
     const timer = setTimeout(() => {
       setDetection({ state: "checking" });
-      try {
-        setInsecureTls(/^https?:\/\//i.test(value) ? value : `https://${value}`, insecure);
-      } catch {
-        // invalid URL – detectServer reports it
-      }
+      applyInsecureTls(value, insecure);
       detectServer(value)
-        .then((probe) => !cancelled && setDetection({ state: "found", probe }))
+        .then((probe) => !cancelled && setDetection({ state: "found", probe, input: value, insecure }))
         .catch((e: unknown) => !cancelled && setDetection({ state: "failed", message: describeError(t, e) }));
     }, 600);
     return () => {
@@ -65,7 +71,14 @@ export function ConnectServer({ onCancel }: { onCancel?: () => void } = {}) {
     setError(null);
     setSubmitting(true);
     try {
-      const probe = current.state === "found" ? current.probe : await detectServer(url);
+      // Submitted before the new address was detected: the old result would get the password.
+      let probe: ServerProbe;
+      if (current.state === "found" && current.input === url.trim() && current.insecure === insecure) {
+        probe = current.probe;
+      } else {
+        applyInsecureTls(url.trim(), insecure);
+        probe = await detectServer(url);
+      }
       setInsecureTls(probe.url, insecure);
       const result = await factoryFor(probe.kind).login(
         { url: probe.url, username: username.trim(), password },

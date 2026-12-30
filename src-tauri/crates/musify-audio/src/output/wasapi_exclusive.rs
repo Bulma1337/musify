@@ -142,13 +142,14 @@ fn describe(e: &WasapiError) -> String {
     }
 }
 
+/// What the engine is told when the render thread ends because of `e`.
 fn event_for(e: &WasapiError) -> OutputEvent {
     match hresult(e) {
         Some(AUDCLNT_E_DEVICE_INVALIDATED) | Some(AUDCLNT_E_ENDPOINT_CREATE_FAILED) => {
             OutputEvent::DeviceLost
         }
         Some(AUDCLNT_E_RESOURCES_INVALIDATED) => OutputEvent::StreamInvalidated,
-        _ => OutputEvent::Error(format!("exclusive output: {}", describe(e))),
+        _ => OutputEvent::Failed(format!("exclusive output: {}", describe(e))),
     }
 }
 
@@ -449,7 +450,7 @@ fn render_thread(
             }
             stalled_ms += WAIT_MS;
             if stalled_ms >= STALL_LIMIT_MS {
-                let _ = events.try_send(OutputEvent::Error(
+                let _ = events.try_send(OutputEvent::Failed(
                     "exclusive output: the device stopped requesting audio".into(),
                 ));
                 break;

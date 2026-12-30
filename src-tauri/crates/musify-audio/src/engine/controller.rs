@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender, select};
 
@@ -28,10 +28,14 @@ const RING_SECONDS: f64 = 2.0;
 const NEED_NEXT_BEFORE_MS: u64 = 20_000;
 /// Longest wait for the device to play out its buffers before it is reopened at a track boundary.
 const MAX_DRAIN_WAIT: Duration = Duration::from_millis(250);
+/// How often a stream that fails by itself is reopened before playback pauses. Failures further
+/// apart than the window do not add up.
+const MAX_OUTPUT_RETRIES: u32 = 3;
+const OUTPUT_RETRY_WINDOW: Duration = Duration::from_secs(30);
 
 struct Track {
     source: TrackSource,
-    /// Mixer slot currently playing this track (changes on seek).
+    /// Mixer slot currently playing this track (changes on seek; 0 = not opened yet).
     slot: u64,
     worker: Option<TrackWorker>,
     info: Option<DecodedInfo>,
@@ -42,10 +46,30 @@ struct Track {
     position_ms: u64,
     gain: f64,
     started: bool,
+    /// Took over at a gapless boundary: until it starts, the app still sees the track before it as
+    /// the current one, and the end of that one may still be queued for the device.
+    promoted: bool,
     need_next_sent: bool,
 }
 
 impl Track {
+    /// A track without a decoding worker and a mixer slot.
+    fn unloaded(source: TrackSource, start_ms: u64) -> Self {
+        Self {
+            source,
+            slot: 0,
+            worker: None,
+            info: None,
+            played_before: 0,
+            slot_start_ms: start_ms,
+            position_ms: start_ms,
+            gain: 1.0,
+            started: false,
+            promoted: false,
+            need_next_sent: false,
+        }
+    }
+
     fn duration_ms(&self) -> Option<u64> {
         self.info
             .as_ref()
@@ -103,6 +127,19 @@ fn unknown_format() -> SourceFormat {
     }
 }
 
+/// Length of a track at the device rate `rate`, for placing the crossfade. Streams without a declared
+/// length (transcodes) use the server's duration, like `Track::duration_ms`; the mixer replaces it
+/// with the real end once everything is decoded.
+fn total_frames(info: &DecodedInfo, hint_ms: Option<u64>, rate: u64) -> Option<u64> {
+    match (info.n_frames, info.format.sample_rate) {
+        (Some(n), src) if src > 0 => Some(n * rate / u64::from(src)),
+        _ => info
+            .duration_ms
+            .or(hint_ms.filter(|&ms| ms > 0))
+            .map(|ms| ms * rate / 1000),
+    }
+}
+
 /// What an exclusive stream has to carry for a decoded track.
 fn spec_of(format: &SourceFormat) -> SourceSpec {
     SourceSpec {
@@ -149,11 +186,15 @@ struct Controller {
     seek_slots: HashMap<u64, TrackId>,
     /// Exclusive stream already requested for the current track (avoids reopen loops on fallback).
     exclusive_attempt: Option<SourceSpec>,
+    /// Set while `next` waits for the device; it is not in the mixer then.
     pending_reopen: Option<PendingReopen>,
     /// Source of a next track that failed to open while the current one plays. Setting it as next
     /// again is ignored until another track plays, so a broken track cannot loop (error → NeedNext
     /// → the same track → error …).
     failed_next: Option<String>,
+    /// Failures of the output stream in a row and the time of the last one.
+    output_failures: u32,
+    last_output_failure: Option<Instant>,
     drain_tokens: u64,
     state: PlaybackState,
     paused: bool,
@@ -173,8 +214,8 @@ pub(super) fn run(
     let (mixer_tx, mixer_rx) = crossbeam_channel::unbounded();
     let (output_tx, output_rx) = crossbeam_channel::unbounded();
 
-    let mut c = Controller {
-        factory: init.output,
+    let mut c = Controller::new(
+        init.output,
         sources,
         events,
         spectrum,
@@ -182,25 +223,7 @@ pub(super) fn run(
         worker_tx,
         mixer_tx,
         output_tx,
-        dsp: DspConfig::default(),
-        volume: 1.0,
-        normalization: NormalizationConfig::default(),
-        crossfade: CrossfadeConfig::default(),
-        output: OutputConfig::default(),
-        spectrum_on: false,
-        pipeline: None,
-        current: None,
-        next: None,
-        retired: HashMap::new(),
-        seek_slots: HashMap::new(),
-        exclusive_attempt: None,
-        pending_reopen: None,
-        failed_next: None,
-        drain_tokens: 0,
-        state: PlaybackState::Idle,
-        paused: false,
-        slot_counter: 0,
-    };
+    );
 
     loop {
         select! {
@@ -221,6 +244,49 @@ pub(super) fn run(
 }
 
 impl Controller {
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        factory: Box<dyn OutputFactory>,
+        sources: Arc<SourceManager>,
+        events: Sender<EngineEvent>,
+        spectrum: Sender<SpectrumFrame>,
+        sample_rate: Arc<AtomicU32>,
+        worker_tx: Sender<WorkerEvent>,
+        mixer_tx: Sender<MixerEvent>,
+        output_tx: Sender<OutputEvent>,
+    ) -> Self {
+        Self {
+            factory,
+            sources,
+            events,
+            spectrum,
+            sample_rate,
+            worker_tx,
+            mixer_tx,
+            output_tx,
+            dsp: DspConfig::default(),
+            volume: 1.0,
+            normalization: NormalizationConfig::default(),
+            crossfade: CrossfadeConfig::default(),
+            output: OutputConfig::default(),
+            spectrum_on: false,
+            pipeline: None,
+            current: None,
+            next: None,
+            retired: HashMap::new(),
+            seek_slots: HashMap::new(),
+            exclusive_attempt: None,
+            pending_reopen: None,
+            failed_next: None,
+            output_failures: 0,
+            last_output_failure: None,
+            drain_tokens: 0,
+            state: PlaybackState::Idle,
+            paused: false,
+            slot_counter: 0,
+        }
+    }
+
     fn emit(&self, event: EngineEvent) {
         let _ = self.events.send(event);
     }
@@ -361,21 +427,44 @@ impl Controller {
     /// Rebuilds the output (device change, output settings, exclusive rate) and resumes the current
     /// track at its position.
     fn rebuild(&mut self, exclusive_source: Option<SourceSpec>) {
-        let resume = self.current.take();
-        let next = self.next.take().map(|n| n.source);
         self.pending_reopen = None;
         self.retired.clear();
         self.seek_slots.clear();
         if !self.build_pipeline(exclusive_source) {
+            self.pause_without_output();
             return;
         }
-        if let Some(mut track) = resume {
+        let next = self.next.take().map(|n| n.source);
+        if let Some(mut track) = self.current.take() {
             track.played_before +=
                 self.ms_to_frames(track.position_ms.saturating_sub(track.slot_start_ms));
             self.restart_slot(track);
         }
         if let Some(source) = next {
             self.set_next(Some(source));
+        }
+    }
+
+    /// The output cannot be opened (any more): keeps the tracks and the position and pauses. Resume
+    /// tries the output again (`set_paused`).
+    fn pause_without_output(&mut self) {
+        self.pipeline = None;
+        self.pending_reopen = None;
+        self.seek_slots.clear();
+        if self.current.is_none() {
+            self.promote_next();
+        }
+        for track in [self.current.as_mut(), self.next.as_mut()]
+            .into_iter()
+            .flatten()
+        {
+            track.worker = None;
+        }
+        if self.current.is_some() {
+            self.paused = true;
+            self.set_state(PlaybackState::Paused);
+        } else if self.state != PlaybackState::Idle {
+            self.set_state(PlaybackState::Stopped);
         }
     }
 
@@ -434,16 +523,10 @@ impl Controller {
         let gain = self.gain_for(&source, None);
         let (slot, worker, mix) = self.spawn_slot(&source, start_ms, gain)?;
         let track = Track {
-            source,
             slot,
             worker: Some(worker),
-            info: None,
-            played_before: 0,
-            slot_start_ms: start_ms,
-            position_ms: start_ms,
             gain,
-            started: false,
-            need_next_sent: false,
+            ..Track::unloaded(source, start_ms)
         };
         Some((track, mix))
     }
@@ -458,14 +541,42 @@ impl Controller {
         track.slot = slot;
         track.worker = Some(worker);
         track.slot_start_ms = start;
+        track.promoted = false;
         self.current = Some(track);
         self.send(MixerMsg::Play(mix));
     }
 
-    fn drop_next(&mut self) {
+    /// `instead` is the track played or queued in its place.
+    fn drop_next(&mut self, instead: Option<&TrackSource>) {
         self.pending_reopen = None;
-        if self.next.take().is_some() {
-            self.send(MixerMsg::SetNext(None));
+        let Some(next) = self.next.take() else { return };
+        self.send(MixerMsg::Remove(next.slot));
+        // Don't download the rest of a superseded track in the background. The same track played
+        // or queued again goes on with what is there.
+        if let SourceLocation::Http { cache_key, .. } = &next.source.location
+            && instead
+                .is_none_or(|s| location_key(&s.location) != location_key(&next.source.location))
+        {
+            self.sources.cancel_prefetch(cache_key);
+        }
+    }
+
+    /// The current track is done. Its `TrackEnded` follows when the mixer reports the end of the
+    /// slot; without a pipeline it is sent right away.
+    fn retire_current(&mut self) {
+        let Some(track) = self.current.take() else {
+            return;
+        };
+        if self.pipeline.is_some() {
+            self.retired.insert(track.slot, track);
+        } else if track.started {
+            let played = track.played_before
+                + self.ms_to_frames(track.position_ms.saturating_sub(track.slot_start_ms));
+            self.emit(EngineEvent::TrackEnded {
+                id: track.source.id,
+                played_ms: self.frames_to_ms(played),
+                completed: false,
+            });
         }
     }
 
@@ -473,13 +584,14 @@ impl Controller {
         self.paused = paused;
         self.failed_next = None;
         self.exclusive_attempt = None;
+        self.retire_current();
+        self.drop_next(Some(&source));
+        self.set_state(PlaybackState::Loading);
         if self.pipeline.is_none() && !self.build_pipeline(None) {
+            self.current = Some(Track::unloaded(source, start_ms));
+            self.pause_without_output();
             return;
         }
-        if let Some(current) = self.current.take() {
-            self.retired.insert(current.slot, current);
-        }
-        self.drop_next();
         let Some((track, mix)) = self.new_track(source, start_ms) else {
             return;
         };
@@ -488,15 +600,55 @@ impl Controller {
         if let Some(p) = self.pipeline.as_mut() {
             if paused { p.pause() } else { p.play() }
         }
-        self.set_state(PlaybackState::Loading);
+    }
+
+    /// Whether the mixer's report about slot `id` is about the queued track.
+    fn is_queued(&self, id: u64) -> bool {
+        self.pending_reopen.is_none() && self.next.as_ref().is_some_and(|t| t.slot == id)
+    }
+
+    /// The queued track takes the place of the one that has ended.
+    fn promote_next(&mut self) {
+        self.current = self.next.take().map(|t| Track {
+            promoted: true,
+            ..t
+        });
+    }
+
+    /// The mixer had just switched to the queued track when a seek restarted the one before it,
+    /// which cut the queued track off again: queue it once more.
+    fn requeue_next(&mut self) {
+        let source = self.next.take().map(|n| n.source);
+        self.set_next(source);
     }
 
     fn set_next(&mut self, source: Option<TrackSource>) {
-        self.drop_next();
-        let Some(source) = source else { return };
-        if self.current.is_none() || self.pipeline.is_none() {
+        // A track that took over but has not started yet is still the next one for the app.
+        if self
+            .current
+            .as_ref()
+            .is_some_and(|t| t.promoted && !t.started)
+        {
+            self.next = self.current.take();
+        }
+        self.drop_next(source.as_ref());
+        // While playing there may be no current track (it has just ended): the mixer starts the
+        // new one right away then.
+        if matches!(self.state, PlaybackState::Idle | PlaybackState::Stopped) {
             return;
         }
+        if self.pipeline.is_none() {
+            // Paused without an output: Resume opens the tracks.
+            self.next = source.map(|s| Track::unloaded(s, 0));
+            if self.current.is_none() {
+                self.promote_next();
+            }
+            if self.current.is_none() {
+                self.set_state(PlaybackState::Stopped);
+            }
+            return;
+        }
+        let Some(source) = source else { return };
         if self.failed_next.as_deref() == Some(location_key(&source.location).as_str()) {
             log::debug!(
                 "next track {} failed to open just now; not retrying",
@@ -511,15 +663,23 @@ impl Controller {
             return;
         };
         self.next = Some(track);
-        self.send(MixerMsg::SetNext(Some(mix)));
+        self.send(MixerMsg::SetNext(mix));
     }
 
     fn set_paused(&mut self, paused: bool) {
         self.paused = paused;
+        if !paused && self.pipeline.is_none() && self.current.is_some() {
+            // Paused because the output could not be opened: try again. `Loading` first, so that
+            // the pause is reported again if it still fails.
+            self.set_state(PlaybackState::Loading);
+            self.rebuild(self.exclusive_attempt);
+            return;
+        }
         if let Some(p) = self.pipeline.as_mut() {
             if paused { p.pause() } else { p.play() }
         }
-        if self.current.is_some() {
+        // Between two tracks (the device is reopened) only the next one is there.
+        if self.current.is_some() || self.next.is_some() {
             self.set_state(if paused {
                 PlaybackState::Paused
             } else {
@@ -530,27 +690,34 @@ impl Controller {
 
     fn stop(&mut self) {
         self.send(MixerMsg::Stop);
-        if let Some(current) = self.current.take() {
-            self.retired.insert(current.slot, current);
-        }
-        self.next = None;
-        self.pending_reopen = None;
+        self.retire_current();
+        self.drop_next(None);
         self.set_state(PlaybackState::Stopped);
     }
 
     fn seek(&mut self, position_ms: u64) {
-        let Some(mut track) = self.current.take() else {
+        // A promoted track that has not started is not the one the app means; that one has ended.
+        let Some(mut track) = self.current.take_if(|t| t.started || !t.promoted) else {
             return;
         };
         let position_ms = track
             .duration_ms()
             .map_or(position_ms, |d| position_ms.min(d));
-        self.seek_slots.insert(track.slot, track.source.id.clone());
-        track.position_ms = position_ms;
-        track.need_next_sent = false;
         let id = track.source.id.clone();
         let duration_ms = track.duration_ms();
-        self.restart_slot(track);
+        track.need_next_sent = false;
+        if self.pipeline.is_none() {
+            // Paused without an output: Resume starts from here.
+            track.played_before +=
+                self.ms_to_frames(track.position_ms.saturating_sub(track.slot_start_ms));
+            track.slot_start_ms = position_ms;
+            track.position_ms = position_ms;
+            self.current = Some(track);
+        } else {
+            self.seek_slots.insert(track.slot, id.clone());
+            track.position_ms = position_ms;
+            self.restart_slot(track);
+        }
         if self.paused
             && let Some(p) = self.pipeline.as_mut()
         {
@@ -565,8 +732,8 @@ impl Controller {
     }
 
     fn skip_to_next(&mut self) {
-        if self.pending_reopen.take().is_some() {
-            // The next track waits for a device reopen: start it like a manual play, which opens
+        if self.pending_reopen.take().is_some() || self.pipeline.is_none() {
+            // The next track waits for a device (re)open: start it like a manual play, which opens
             // the device for it.
             if let Some(next) = self.next.take() {
                 let paused = self.paused;
@@ -649,7 +816,7 @@ impl Controller {
             EngineCommand::SetOutput { config } => {
                 self.output = config;
                 self.exclusive_attempt = None;
-                if self.pipeline.is_some() {
+                if self.pipeline.is_some() || self.current.is_some() {
                     let spec = self.current_spec();
                     self.exclusive_attempt = spec;
                     self.rebuild(spec);
@@ -681,41 +848,27 @@ impl Controller {
             } => {
                 let Ok(slot) = id.parse::<u64>() else { return };
                 let rate = u64::from(self.rate());
-                let total_frames = match (info.n_frames, info.format.sample_rate) {
-                    (Some(n), src) if src > 0 => Some(n * rate / u64::from(src)),
-                    _ => info.duration_ms.map(|ms| ms * rate / 1000),
-                };
-                self.send(MixerMsg::Ready {
-                    id: slot,
-                    start_frame,
-                    total_frames,
-                });
-
                 let spec = spec_of(&info.format);
                 let normalization = self.normalization;
                 let is_current = self.current.as_ref().is_some_and(|t| t.slot == slot);
-                let is_next = self.next.as_ref().is_some_and(|t| t.slot == slot);
-                if let Some(track) = self.track_by_slot_mut(slot) {
-                    track.gain = track_gain(
-                        &normalization,
-                        track.source.gain.as_ref(),
-                        info.tag_gain.as_ref(),
-                        track.source.album_key.is_some(),
-                    );
-                    track.info = Some(info);
-                    let gain = track.gain;
-                    self.send(MixerMsg::SetGain { id: slot, gain });
-                }
+                let Some(track) = self.track_by_slot_mut(slot) else {
+                    return;
+                };
+                let total_frames = total_frames(&info, track.source.duration_hint_ms, rate);
+                track.gain = track_gain(
+                    &normalization,
+                    track.source.gain.as_ref(),
+                    info.tag_gain.as_ref(),
+                    track.source.album_key.is_some(),
+                );
+                track.info = Some(info);
+                let gain = track.gain;
+                // Queued behind another track, which may have ended in the meantime.
+                let queued = !is_current || track.promoted;
 
-                if is_current {
-                    // Exclusive mode: open the device for the track's native rate and format.
-                    if self.exclusive_attempt != Some(spec) && self.needs_reopen_for(&spec) {
-                        self.exclusive_attempt = Some(spec);
-                        self.rebuild(Some(spec));
-                    } else {
-                        self.emit_output_format();
-                    }
-                } else if is_next
+                // The mixer plays nothing of a track before its `Ready`, so a track that needs the
+                // device at another rate can still be taken out unheard.
+                if queued
                     && self.pipeline.as_ref().is_some_and(|p| p.format.exclusive)
                     && self.needs_reopen_for(&spec)
                 {
@@ -723,16 +876,37 @@ impl Controller {
                     // track, play the current one out, then reopen the device at the next track's
                     // rate and start it there. Costs a short gap, keeps every track bit-perfect.
                     // Tracks at the same rate (albums) still run gapless or crossfaded.
+                    if is_current {
+                        self.next = self.current.take();
+                    }
                     if let Some(next) = self.next.as_mut() {
                         next.worker = None;
                     }
-                    self.send(MixerMsg::SetNext(None));
+                    self.send(MixerMsg::Remove(slot));
                     self.drain_tokens += 1;
                     self.pending_reopen = Some(PendingReopen {
                         token: self.drain_tokens,
                         spec,
                     });
                     self.send(MixerMsg::NotifyDrained(self.drain_tokens));
+                    return;
+                }
+                if !queued && self.exclusive_attempt != Some(spec) && self.needs_reopen_for(&spec) {
+                    // Exclusive mode: open the device for the track's native rate and format.
+                    self.exclusive_attempt = Some(spec);
+                    self.rebuild(Some(spec));
+                    return;
+                }
+
+                // The gain first: it applies from the first sample then.
+                self.send(MixerMsg::SetGain { id: slot, gain });
+                self.send(MixerMsg::Ready {
+                    id: slot,
+                    start_frame,
+                    total_frames,
+                });
+                if is_current {
+                    self.emit_output_format();
                 }
             }
             WorkerEvent::Finished { id, end_frame } => {
@@ -768,7 +942,7 @@ impl Controller {
                         message: error.to_string(),
                         recoverable: true,
                     });
-                    self.drop_next();
+                    self.drop_next(None);
                     if let Some(current) = &self.current {
                         self.emit(EngineEvent::NeedNext {
                             id: current.source.id.clone(),
@@ -796,7 +970,14 @@ impl Controller {
                     self.set_state(state);
                     return;
                 }
-                if self.next.as_ref().is_some_and(|t| t.slot == id) {
+                // A crossfade into the queued track (a gapless one is announced by `Promoted`).
+                if self.is_queued(id) {
+                    if !self.seek_slots.is_empty() {
+                        // The seek came after the crossfade had started, or the old slot would
+                        // have reported its end by now.
+                        self.requeue_next();
+                        return;
+                    }
                     if let Some(current) = self.current.take() {
                         self.retired.insert(current.slot, current);
                     }
@@ -807,6 +988,9 @@ impl Controller {
                     return;
                 };
                 track.started = true;
+                if track.promoted {
+                    self.failed_next = None;
+                }
                 let event = EngineEvent::TrackStarted {
                     id: track.source.id.clone(),
                     transition,
@@ -825,6 +1009,18 @@ impl Controller {
                 };
                 self.set_state(state);
                 self.emit_output_format();
+            }
+            MixerEvent::Promoted { id } => {
+                if !self.is_queued(id) {
+                    return;
+                }
+                // `Ended` of the track before came first, so a current track here is a seek handled
+                // in between.
+                if self.current.is_some() {
+                    self.requeue_next();
+                } else {
+                    self.promote_next();
+                }
             }
             MixerEvent::Position { id, frame } => {
                 let position_ms = self.frames_to_ms(frame);
@@ -881,8 +1077,9 @@ impl Controller {
             MixerEvent::Drained(token) => self.reopen_for_next(token),
             MixerEvent::Buffering(active) => self.emit(EngineEvent::Buffering { active }),
             MixerEvent::Idle => {
-                if self.next.is_none() {
-                    self.current = None;
+                // The last track's `Ended` came first. A track that is there now was started or
+                // queued since then, and the mixer is about to play it.
+                if self.current.is_none() && self.next.is_none() {
                     self.set_state(PlaybackState::Stopped);
                 }
             }
@@ -905,6 +1102,8 @@ impl Controller {
         }
         self.exclusive_attempt = Some(pending.spec);
         if !self.build_pipeline(Some(pending.spec)) {
+            self.next = Some(next);
+            self.pause_without_output();
             return;
         }
         let Some((track, mix)) = self.new_track(next.source, 0) else {
@@ -935,14 +1134,43 @@ impl Controller {
                     self.rebuild(self.exclusive_attempt);
                 }
             }
-            OutputEvent::Error(message) => {
-                self.emit(EngineEvent::Error {
-                    id: None,
-                    kind: ErrorKind::Output,
-                    message,
-                    recoverable: true,
-                });
+            OutputEvent::Failed(message) => {
+                self.emit_output_error(message);
+                self.output_failed();
             }
+            OutputEvent::Error(message) => self.emit_output_error(message),
+        }
+    }
+
+    fn emit_output_error(&self, message: String) {
+        self.emit(EngineEvent::Error {
+            id: None,
+            kind: ErrorKind::Output,
+            message,
+            recoverable: true,
+        });
+    }
+
+    /// The stream has died: reopens it at the current position, or pauses if it keeps failing.
+    fn output_failed(&mut self) {
+        if self.pipeline.is_none() {
+            return;
+        }
+        let now = Instant::now();
+        if self
+            .last_output_failure
+            .is_none_or(|last| now.duration_since(last) > OUTPUT_RETRY_WINDOW)
+        {
+            self.output_failures = 0;
+        }
+        self.last_output_failure = Some(now);
+        self.output_failures += 1;
+        // With nothing to play the next play opens the output again.
+        let idle = self.current.is_none() && self.next.is_none();
+        if idle || self.output_failures > MAX_OUTPUT_RETRIES {
+            self.pause_without_output();
+        } else {
+            self.rebuild(self.exclusive_attempt);
         }
     }
 }
@@ -950,7 +1178,9 @@ impl Controller {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::source::SourceError;
+    use crate::output::null::{NullOutput, NullPacing};
+    use crate::output::{OutputError, OutputRequest, OutputStream};
+    use crate::source::CacheConfig;
 
     #[test]
     fn error_kinds_map_to_api() {
@@ -974,5 +1204,182 @@ mod tests {
             path: "C:/music/a.FLAC".into(),
         };
         assert_eq!(hint_for(&local).as_deref(), Some("flac"));
+    }
+
+    #[test]
+    fn total_length_falls_back_to_the_server_duration() {
+        let mut info = DecodedInfo {
+            format: SourceFormat {
+                sample_rate: 44_100,
+                ..unknown_format()
+            },
+            n_frames: Some(441_000),
+            duration_ms: Some(10_000),
+            tag_gain: None,
+        };
+        assert_eq!(total_frames(&info, Some(11_000), 48_000), Some(480_000));
+        // A transcode without a declared length.
+        info.n_frames = None;
+        info.duration_ms = None;
+        assert_eq!(total_frames(&info, Some(11_000), 48_000), Some(528_000));
+        assert_eq!(total_frames(&info, Some(0), 48_000), None);
+        assert_eq!(total_frames(&info, None, 48_000), None);
+    }
+
+    struct TestOutput;
+
+    impl OutputFactory for TestOutput {
+        fn sample_rate(&mut self, _config: &OutputConfig) -> Result<u32, OutputError> {
+            Ok(44_100)
+        }
+
+        fn open(
+            &mut self,
+            _config: &OutputConfig,
+            _request: OutputRequest,
+            ring: rtrb::Consumer<f64>,
+            _events: Sender<OutputEvent>,
+        ) -> Result<Box<dyn OutputStream>, OutputError> {
+            Ok(Box::new(NullOutput::new(
+                ring,
+                44_100,
+                NullPacing::RealTime,
+            )))
+        }
+    }
+
+    /// A controller whose workers and mixer report to nobody: the tests feed the events by hand,
+    /// in the order they want.
+    fn controller() -> (Controller, Receiver<EngineEvent>) {
+        let (events, event_rx) = crossbeam_channel::unbounded();
+        // Only local tracks here, so the cache directory is never created.
+        let cache = CacheConfig {
+            dir: "no-cache".into(),
+            max_bytes: 0,
+        };
+        let sources = SourceManager::new(cache, Arc::new(|_: SourceEvent| {}));
+        let c = Controller::new(
+            Box::new(TestOutput),
+            Arc::new(sources),
+            events,
+            crossbeam_channel::bounded(1).0,
+            Arc::new(AtomicU32::new(44_100)),
+            crossbeam_channel::unbounded().0,
+            crossbeam_channel::unbounded().0,
+            crossbeam_channel::unbounded().0,
+        );
+        (c, event_rx)
+    }
+
+    fn track(id: &str) -> TrackSource {
+        TrackSource {
+            id: id.into(),
+            location: SourceLocation::Local {
+                path: format!("missing-{id}.flac").into(),
+            },
+            gain: None,
+            duration_hint_ms: None,
+            album_key: None,
+        }
+    }
+
+    fn id_of(track: &Option<Track>) -> Option<&str> {
+        track.as_ref().map(|t| t.source.id.as_str())
+    }
+
+    fn slot_of(track: &Option<Track>) -> u64 {
+        track.as_ref().expect("track").slot
+    }
+
+    fn started(id: u64) -> MixerEvent {
+        MixerEvent::Started {
+            id,
+            transition: Transition::Gapless,
+        }
+    }
+
+    fn ended(id: u64) -> MixerEvent {
+        MixerEvent::Ended {
+            id,
+            played_frames: 44_100,
+            completed: true,
+        }
+    }
+
+    /// Plays "a" to its end while "x" behind it is still opening. Returns the slot of "x".
+    fn promote_x(c: &mut Controller) -> u64 {
+        c.play(track("a"), 0, false);
+        c.set_next(Some(track("x")));
+        let (a, x) = (slot_of(&c.current), slot_of(&c.next));
+        c.mixer_event(started(a));
+        c.mixer_event(ended(a));
+        c.mixer_event(MixerEvent::Promoted { id: x });
+        assert_eq!(id_of(&c.current), Some("x"));
+        assert_eq!(c.state, PlaybackState::Playing);
+        x
+    }
+
+    #[test]
+    fn a_promoted_track_that_fails_to_open_stops_playback() {
+        let (mut c, _events) = controller();
+        let x = promote_x(&mut c);
+        c.worker_event(WorkerEvent::Error {
+            id: x.to_string(),
+            error: Arc::new(DecodeError::Decode("broken".into())),
+        });
+        assert_eq!(c.state, PlaybackState::Stopped);
+        assert!(c.current.is_none() && c.next.is_none());
+    }
+
+    #[test]
+    fn a_promoted_track_that_has_not_started_can_be_replaced() {
+        let (mut c, events) = controller();
+        let x = promote_x(&mut c);
+        c.set_next(Some(track("y")));
+        // The mixer drops "x" (nothing left for a moment) and starts "y" on its own.
+        let y = slot_of(&c.next);
+        c.mixer_event(started(x));
+        c.mixer_event(MixerEvent::Idle);
+        c.mixer_event(MixerEvent::Promoted { id: y });
+        c.mixer_event(started(y));
+        assert_eq!(id_of(&c.current), Some("y"));
+        assert_eq!(c.state, PlaybackState::Playing);
+        let starts: Vec<TrackId> = events
+            .try_iter()
+            .filter_map(|e| match e {
+                EngineEvent::TrackStarted { id, .. } => Some(id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(starts, ["a", "y"]);
+    }
+
+    #[test]
+    fn a_stale_end_of_playback_does_not_stop_a_new_track() {
+        let (mut c, _events) = controller();
+        c.play(track("a"), 0, false);
+        let a = slot_of(&c.current);
+        c.play(track("b"), 0, false);
+        c.mixer_event(ended(a));
+        c.mixer_event(MixerEvent::Idle);
+        assert_eq!(id_of(&c.current), Some("b"));
+        assert_ne!(c.state, PlaybackState::Stopped);
+    }
+
+    #[test]
+    fn a_seek_at_the_very_end_keeps_the_track_and_the_queued_one() {
+        let (mut c, _events) = controller();
+        c.play(track("a"), 0, false);
+        c.set_next(Some(track("x")));
+        let (a, x) = (slot_of(&c.current), slot_of(&c.next));
+        c.mixer_event(started(a));
+        // The mixer has moved on to "x", but the controller handles the seek first.
+        c.seek(500);
+        c.mixer_event(ended(a));
+        c.mixer_event(MixerEvent::Promoted { id: x });
+        c.mixer_event(started(x));
+        assert_eq!(id_of(&c.current), Some("a"));
+        assert_eq!(id_of(&c.next), Some("x"));
+        assert_ne!(slot_of(&c.next), x, "queued again");
     }
 }

@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use parking_lot::MutexGuard;
 
-use super::cache::{Entry, EntryState, Holder, Inner};
+use super::cache::{Entry, EntryState, FetchError, Holder, Inner};
 use super::download::LOOKAHEAD;
 use super::{ByteSource, SourceEvent};
 
@@ -71,6 +71,10 @@ impl CachedHttpSource {
         let mut buffering = false;
         let mut st = entry.state.lock();
         let result = loop {
+            // Never acknowledged: this reader got bytes of a file that no longer exists.
+            if st.stale {
+                break Err(FetchError::changed().to_io_error());
+            }
             if let Some(total) = st.total_len
                 && self.pos >= total
             {

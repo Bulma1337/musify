@@ -61,11 +61,21 @@ impl FetchError {
             FetchError::Server(m) | FetchError::Network(m) | FetchError::Io(m) => m.clone(),
         }
     }
+
+    /// The cached bytes and the server's file no longer match. Not a `Server` error: the track is
+    /// still there, and playing it again works.
+    pub(crate) fn changed() -> Self {
+        FetchError::Network("the file changed on the server".into())
+    }
 }
 
 pub(crate) struct EntryState {
     pub ranges: RangeSet,
+    /// The part of `ranges` that was flushed to disk: the only part the metadata may claim.
+    pub synced: RangeSet,
     pub total_len: Option<u64>,
+    /// ETag or Last-Modified of the file the cached bytes came from (sent as `If-Range`).
+    pub validator: Option<String>,
     /// `Some(true)` once the server answered 206, `Some(false)` for 200 (forward-only stream).
     pub seekable: Option<bool>,
     pub complete: bool,
@@ -80,6 +90,12 @@ pub(crate) struct EntryState {
     /// Bumped whenever readers change `want_pos` or acknowledge an error.
     pub generation: u64,
     pub error: Option<FetchError>,
+    /// A partial entry from disk that the server has not answered for yet: `open` waits, so that
+    /// no reader gets bytes of a file that was replaced meanwhile.
+    pub unverified: bool,
+    /// The server's file changed after readers may have got bytes: they keep failing, nothing is
+    /// persisted and the next `acquire` replaces the entry.
+    pub stale: bool,
 }
 
 impl EntryState {
@@ -93,13 +109,49 @@ impl EntryState {
             return false;
         }
         match self.total_len {
-            Some(t) if self.ranges.covers(0, t) => {
+            // Never a zero-length entry: it would be replayed as an empty track forever.
+            Some(t) if t > 0 && self.ranges.covers(0, t) => {
                 self.complete = true;
                 self.error = None;
                 true
             }
             _ => false,
         }
+    }
+
+    /// Forgets everything known about the server's file.
+    pub(crate) fn forget_data(&mut self) {
+        self.ranges.clear();
+        self.synced.clear();
+        self.complete = false;
+        self.total_len = None;
+        self.seekable = None;
+        self.validator = None;
+    }
+
+    /// Drops the data at or beyond `len`.
+    pub(crate) fn forget_beyond(&mut self, len: u64) {
+        self.ranges.truncate(len);
+        self.synced.truncate(len);
+    }
+
+    /// Whether a response announcing `total` and `validator` is about another file than the one
+    /// the cached bytes came from.
+    pub(crate) fn is_other_file(&self, total: Option<u64>, validator: Option<&str>) -> bool {
+        if self.ranges.is_empty() {
+            return false;
+        }
+        if self.seekable != Some(true) {
+            // Forward-only streams announce estimates; their bytes are compared instead.
+            return total.is_some_and(|t| t < self.ranges.contiguous_end_from(0));
+        }
+        let other_len = matches!((self.total_len, total), (Some(a), Some(b)) if a != b);
+        // An ETag (quoted) and a date say nothing about each other.
+        let other_validator = matches!(
+            (self.validator.as_deref(), validator),
+            (Some(a), Some(b)) if a != b && a.starts_with('"') == b.starts_with('"')
+        );
+        other_len || other_validator
     }
 
     pub(crate) fn is_seekable(&self) -> bool {
@@ -207,7 +259,8 @@ impl Inner {
         });
         let index = scan_dir(&inner.dir);
         *inner.index.lock() = index;
-        inner.enforce_limit();
+        // No eviction here: at startup the host only knows a default limit, and the user's (maybe
+        // larger) one arrives through `set_limit`.
         inner
     }
 
@@ -243,7 +296,7 @@ impl Inner {
         holder: Holder,
     ) -> io::Result<Arc<Entry>> {
         let mut active = self.active.lock();
-        if let Some(entry) = active.get(hash) {
+        if let Some(entry) = active.get(hash).filter(|e| !e.state.lock().stale) {
             *entry.request.lock() = spec;
             let mut st = entry.state.lock();
             match holder {
@@ -287,8 +340,10 @@ impl Inner {
         if !valid || meta.ranges.is_empty() {
             // Fresh (or untrustworthy) entry: start from an empty data file.
             fs::File::create(&data_path)?;
-            meta.ranges.clear();
-            meta.complete = false;
+            meta = Meta {
+                last_access: meta.last_access,
+                ..Meta::default()
+            };
         } else {
             OpenOptions::new()
                 .write(true)
@@ -299,6 +354,7 @@ impl Inner {
 
         let last_access = now_access();
         let complete = meta.complete;
+        let unverified = !complete && !meta.ranges.is_empty();
         let entry = Arc::new(Entry {
             key: key.to_owned(),
             hash: hash.to_owned(),
@@ -306,8 +362,10 @@ impl Inner {
             meta_path,
             request: Mutex::new(spec),
             state: Mutex::new(EntryState {
+                synced: meta.ranges.clone(),
                 ranges: meta.ranges,
                 total_len: meta.total_len,
+                validator: meta.validator,
                 seekable: meta.seekable,
                 complete,
                 last_access,
@@ -318,6 +376,8 @@ impl Inner {
                 want_pos: 0,
                 generation: 0,
                 error: None,
+                unverified,
+                stale: false,
             }),
             cond: Condvar::new(),
             meta_lock: Mutex::new(()),
@@ -367,7 +427,7 @@ impl Inner {
         {
             let mut st = entry.state.lock();
             let failed_without_readers = st.error.is_some() && st.readers == 0;
-            if st.users() > 0 && !st.complete && !failed_without_readers {
+            if st.users() > 0 && !st.complete && !st.stale && !failed_without_readers {
                 return (false, false, false);
             }
             st.downloader_running = false;
@@ -410,7 +470,7 @@ impl Inner {
     }
 
     pub(crate) fn spawn_downloader(self: &Arc<Self>, entry: &Arc<Entry>, st: &mut EntryState) {
-        if st.downloader_running || st.complete {
+        if st.downloader_running || st.complete || st.stale {
             return;
         }
         st.downloader_running = true;
@@ -434,12 +494,19 @@ impl Inner {
         let _guard = entry.meta_lock.lock();
         let meta = {
             let st = entry.state.lock();
+            if st.stale {
+                return;
+            }
+            // Only flushed bytes are claimed: after a crash the others could read back as zeros.
+            let ranges = st.synced.clone();
+            let complete = st.complete && st.total_len.is_some_and(|t| ranges.covers(0, t));
             Meta {
                 total_len: st.total_len,
                 seekable: st.seekable,
-                complete: st.complete,
+                complete,
                 last_access: st.last_access,
-                ranges: st.ranges.clone(),
+                ranges,
+                validator: st.validator.clone(),
             }
         };
         if let Err(e) = meta.store(meta_path) {
@@ -477,10 +544,7 @@ impl Inner {
             if !st.complete || !super::file_is_document(&entry.data_path) {
                 return false;
             }
-            st.complete = false;
-            st.ranges.clear();
-            st.total_len = None;
-            st.seekable = None;
+            st.forget_data();
             st.error = None;
         }
         if let Ok(file) = OpenOptions::new().write(true).open(&entry.data_path) {
@@ -492,6 +556,34 @@ impl Inner {
             entry.key
         );
         true
+    }
+
+    /// The server's file is not the one the cached bytes came from: drops them. Returns true when
+    /// no reader can have got any (the download just starts over); otherwise the entry turns
+    /// stale and the caller has to fail it. Called by the entry's download thread only.
+    pub(crate) fn discard_changed(&self, entry: &Entry) -> bool {
+        // Both locks: neither a new user nor a metadata write may get in between.
+        let _active = self.active.lock();
+        let _guard = entry.meta_lock.lock();
+        let unread = {
+            let mut st = entry.state.lock();
+            let unread = st.unverified;
+            st.stale = !unread;
+            st.forget_data();
+            unread
+        };
+        if let Ok(file) = OpenOptions::new().write(true).open(&entry.data_path) {
+            let _ = file.set_len(0);
+        }
+        if let Some(meta_path) = entry.meta_path.as_deref() {
+            let _ = remove_if_exists(meta_path);
+            self.index.lock().remove(&entry.hash);
+        }
+        log::warn!(
+            "source {}: the file changed on the server, cached data discarded",
+            entry.key
+        );
+        unread
     }
 
     pub(crate) fn is_complete(&self, hash: &str) -> bool {
@@ -512,12 +604,25 @@ impl Inner {
 
     /// Evicts least recently used entries that nobody has open until the cache fits `max_bytes`.
     pub(crate) fn enforce_limit(&self) {
+        let max = self.max_bytes.load(Ordering::Relaxed);
+        self.evict(|total| total.saturating_sub(max));
+    }
+
+    /// The drive is full: frees `bytes` by evicting, whatever the limit says. True if anything
+    /// could be freed.
+    pub(crate) fn make_room(&self, bytes: u64) -> bool {
+        self.evict(|_| bytes) > 0
+    }
+
+    /// Evicts least recently used entries that nobody has open until `wanted(cache size)` bytes
+    /// are freed; returns how many were.
+    fn evict(&self, wanted: impl FnOnce(u64) -> u64) -> u64 {
         let active = self.active.lock();
         let mut index = self.index.lock();
-        let max = self.max_bytes.load(Ordering::Relaxed);
-        let mut total: u64 = index.values().map(|r| r.size).sum();
-        if total <= max {
-            return;
+        let wanted = wanted(index.values().map(|r| r.size).sum());
+        let mut freed = 0u64;
+        if wanted == 0 {
+            return freed;
         }
         let mut candidates: Vec<(u64, String, u64)> = index
             .iter()
@@ -526,7 +631,7 @@ impl Inner {
             .collect();
         candidates.sort();
         for (_, hash, size) in candidates {
-            if total <= max {
+            if freed >= wanted {
                 break;
             }
             let data = self.data_path(&hash, false);
@@ -536,11 +641,12 @@ impl Inner {
             match res {
                 Ok(()) => {
                     index.remove(&hash);
-                    total = total.saturating_sub(size);
+                    freed += size;
                 }
                 Err(e) => log::warn!("source cache: could not evict entry {hash}: {e}"),
             }
         }
+        freed
     }
 
     /// Deletes every cache file whose entry is not currently open.
@@ -711,4 +817,39 @@ fn scan_dir(dir: &Path) -> HashMap<String, IndexRec> {
         let _ = remove_if_exists(&dir.join(format!("{hash}.data")));
     }
     index
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn metadata_claims_only_flushed_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let events = Arc::new(|_: SourceEvent| {});
+        let inner = Inner::new(dir.path().to_path_buf(), 1 << 30, events);
+        let hash = "a".repeat(64);
+        let spec = RequestSpec {
+            url: String::new(),
+            headers: Vec::new(),
+            insecure: false,
+        };
+        let entry = inner
+            .acquire("key", &hash, spec, false, Holder::Reader)
+            .unwrap();
+        fs::write(&entry.data_path, [1u8; 100]).unwrap();
+        {
+            // Written and published, but only the first 40 bytes were flushed.
+            let mut st = entry.state.lock();
+            st.total_len = Some(100);
+            st.seekable = Some(true);
+            st.ranges.insert(0, 100);
+            st.synced.insert(0, 40);
+            assert!(st.mark_complete_if_full());
+        }
+        inner.release(&entry, Holder::Reader);
+        let meta = Meta::load(&inner.meta_path(&hash)).unwrap();
+        assert_eq!(meta.ranges.ranges(), &[(0, 40)]);
+        assert!(!meta.complete);
+    }
 }

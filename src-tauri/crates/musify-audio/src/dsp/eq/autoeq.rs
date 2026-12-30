@@ -14,7 +14,10 @@
 //! `LP`/`LPQ`, `HP`/`HPQ`, `NO` (notch). Shelves are RBJ shelves with Q at `Fc` (AutoEQ's own
 //! definition). Missing Q defaults to 1/√2 (Butterworth) for shelves and pass filters and to 30 for
 //! notches; missing Gain is only allowed for pass/notch filters. Several `Preamp` lines add up (as
-//! in Equalizer APO). Other directives (`Device:`, `Channel:`, `Include:` …) are ignored.
+//! in Equalizer APO). `None` slots (unused filters, as Room EQ Wizard writes them) are skipped.
+//! The EQ has no per-channel settings, so a `Preamp` or `Filter` line below a `Channel:` selection
+//! that is not `ALL` or both channels is an error. Other directives (`Device:`, `Include:` …) are
+//! ignored.
 
 use crate::api::{EqConfig, EqMode, FilterKind, ParametricFilter};
 use crate::dsp::AutoEqError;
@@ -57,10 +60,22 @@ fn bw_oct_to_q(bw: f64) -> f64 {
     p.sqrt() / (p - 1.0)
 }
 
+/// Whether a `Channel:` selection applies to both channels of a stereo stream.
+fn covers_stereo(selection: &str) -> bool {
+    let has = |names: &[&str]| {
+        selection
+            .split_whitespace()
+            .any(|t| names.iter().any(|n| t.eq_ignore_ascii_case(n)))
+    };
+    has(&["ALL"]) || (has(&["L", "1"]) && has(&["R", "2"]))
+}
+
 pub fn parse(text: &str) -> Result<EqConfig, AutoEqError> {
     let mut preamp_db = 0.0;
     let mut saw_preamp = false;
     let mut filters = Vec::new();
+    // The active `Channel:` line, while it selects less than both channels.
+    let mut one_sided: Option<(usize, &str)> = None;
     for (i, raw) in text.lines().enumerate() {
         let line_no = i + 1;
         let line = raw
@@ -76,16 +91,30 @@ pub fn parse(text: &str) -> Result<EqConfig, AutoEqError> {
             continue;
         };
         let head = head.trim().to_ascii_uppercase();
-        if head == "PREAMP" {
+        if head == "CHANNEL" {
+            one_sided = (!covers_stereo(rest)).then(|| (line_no, rest.trim()));
+            continue;
+        }
+        let is_preamp = head == "PREAMP";
+        let is_filter = head == "FILTER"
+            || head
+                .strip_prefix("FILTER")
+                .is_some_and(|n| n.trim().chars().all(|c| c.is_ascii_digit()));
+        if !is_preamp && !is_filter {
+            continue;
+        }
+        if let Some((channel_line, selection)) = one_sided {
+            return Err(err(
+                channel_line,
+                format!("per-channel settings are not supported (`Channel: {selection}`)"),
+            ));
+        }
+        if is_preamp {
             let mut toks = rest.split_whitespace();
             preamp_db += parse_num(toks.next(), line_no, "preamp")?;
             saw_preamp = true;
-        } else if head == "FILTER"
-            || head
-                .strip_prefix("FILTER")
-                .is_some_and(|n| n.trim().chars().all(|c| c.is_ascii_digit()))
-        {
-            filters.push(parse_filter(rest, line_no)?);
+        } else if let Some(filter) = parse_filter(rest, line_no)? {
+            filters.push(filter);
         }
     }
     if filters.is_empty() && !saw_preamp {
@@ -99,7 +128,8 @@ pub fn parse(text: &str) -> Result<EqConfig, AutoEqError> {
     })
 }
 
-fn parse_filter(rest: &str, line_no: usize) -> Result<ParametricFilter, AutoEqError> {
+/// `None` for an unused filter slot.
+fn parse_filter(rest: &str, line_no: usize) -> Result<Option<ParametricFilter>, AutoEqError> {
     let toks: Vec<String> = rest
         .split_whitespace()
         .map(|t| t.to_ascii_uppercase())
@@ -114,6 +144,9 @@ fn parse_filter(rest: &str, line_no: usize) -> Result<ParametricFilter, AutoEqEr
     let kind_tok = it
         .next()
         .ok_or_else(|| err(line_no, "missing filter type"))?;
+    if kind_tok == "NONE" {
+        return Ok(None);
+    }
     let kind = kind_of(kind_tok)
         .ok_or_else(|| err(line_no, format!("unsupported filter type `{kind_tok}`")))?;
     let (mut fc, mut gain, mut q) = (None, None, None);
@@ -152,11 +185,11 @@ fn parse_filter(rest: &str, line_no: usize) -> Result<ParametricFilter, AutoEqEr
         None if kind == FilterKind::Notch => DEFAULT_NOTCH_Q,
         None => BUTTERWORTH_Q,
     };
-    Ok(ParametricFilter {
+    Ok(Some(ParametricFilter {
         enabled,
         kind,
         freq_hz,
         gain_db,
         q,
-    })
+    }))
 }

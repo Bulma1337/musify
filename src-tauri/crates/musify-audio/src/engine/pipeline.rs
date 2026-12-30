@@ -80,6 +80,9 @@ impl Pipeline {
         let mut chain = DspChain::new(rate);
         chain.set_config(settings.dsp);
         chain.set_volume(settings.volume_gain);
+        // Start settled: gliding from the chain's defaults would play the first milliseconds at
+        // full volume.
+        chain.reset();
 
         let (mixer_tx, mixer_rx) = crossbeam_channel::unbounded();
         let (tap_tx, tap_rx) = rtrb::RingBuffer::<f32>::new(rate as usize / 2);
@@ -190,9 +193,41 @@ fn run_analyzer(
             analyzer.push(b);
             chunk.commit_all();
         }
+        // Taken even when nobody watches: the first frame must not report an old peak.
+        let peak_db = meters.take_peak_db();
         if meters.tap_enabled.load(Ordering::Relaxed) {
-            let frame = analyzer.frame(meters.take_peak_db());
+            let frame = analyzer.frame(peak_db);
             let _ = spectrum.try_send(frame);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_first_analyzer_frame_does_not_report_an_old_peak() {
+        let (_tap_tx, tap_rx) = rtrb::RingBuffer::<f32>::new(1024);
+        let (spectrum_tx, spectrum) = crossbeam_channel::unbounded();
+        let meters = Meters::new();
+        let stop = Arc::new(AtomicBool::new(false));
+        meters.peak_bits.store(1.0f32.to_bits(), Ordering::Relaxed);
+        let thread = {
+            let (meters, stop) = (meters.clone(), stop.clone());
+            std::thread::spawn(move || run_analyzer(48_000, tap_rx, meters, spectrum_tx, stop))
+        };
+
+        // The loud passage passes while nobody watches.
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while meters.peak_bits.load(Ordering::Relaxed) != 0 && std::time::Instant::now() < deadline
+        {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        meters.tap_enabled.store(true, Ordering::Relaxed);
+        let frame = spectrum.recv_timeout(Duration::from_secs(5)).unwrap();
+        stop.store(true, Ordering::Relaxed);
+        thread.join().unwrap();
+        assert_eq!(frame.peak_db, -120.0);
     }
 }

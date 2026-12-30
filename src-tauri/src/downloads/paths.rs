@@ -215,6 +215,21 @@ pub fn part_file_name(server_id: &str, track_id: &str, quality: &str) -> String 
 /// Folder inside the downloads folder that holds partial files.
 pub const PARTIAL_DIR: &str = ".partial";
 
+/// True for the names [`part_file_name`] produces and their resume notes: the files in
+/// [`PARTIAL_DIR`] that are Musify's.
+pub fn is_part_file_name(name: &str) -> bool {
+    name.split_once('.').is_some_and(|(hash, ext)| {
+        hash.len() == 32
+            && hash.bytes().all(|b| b.is_ascii_hexdigit())
+            && matches!(ext, "part" | "resume")
+    })
+}
+
+/// Database path of the lyrics file next to the track stored at `stored`.
+pub fn lyrics_db_path(stored: &str) -> String {
+    to_db_path(&Path::new(stored).with_extension("lrc"))
+}
+
 /// `relative` as a string with `/` separators (what the database stores).
 pub fn to_db_path(relative: &Path) -> String {
     relative
@@ -399,6 +414,16 @@ mod tests {
             part_file_name("a", "bc", "q")
         );
         assert!(a.ends_with(".part") && a.len() == 37);
+    }
+
+    #[test]
+    fn recognizes_its_own_partial_files() {
+        let part = part_file_name("s", "t", "original");
+        assert!(is_part_file_name(&part));
+        assert!(is_part_file_name(&part.replace(".part", ".resume")));
+        assert!(!is_part_file_name("movie.part"));
+        assert!(!is_part_file_name(&format!("{part}.bak")));
+        assert_eq!(lyrics_db_path("a/b/01 Mr. X.flac"), "a/b/01 Mr. X.lrc");
     }
 
     #[test]

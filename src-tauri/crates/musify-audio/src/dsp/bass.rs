@@ -12,13 +12,15 @@
 //! 3. Band-pass the result: 4th-order Butterworth high-pass at `f` (removes the shaper's DC/envelope
 //!    terms and keeps the generated harmonics out of the fundamental band) and a 2nd-order low-pass
 //!    at `4f`.
-//! 4. Mix: `0.5 · harmonics` into both channels.
+//! 4. Mix: `0.5 · harmonics` into both channels, then scale by `1 / (1 + mix)`. The harmonics add at
+//!    most `mix` times the note's level (`0.6 + 0.4 = 1`, and the band-passes never exceed unity),
+//!    so a full-scale note stays within full scale without the limiter.
 //!
 //! Levels (measured, 50 Hz note, `f` = 80 Hz, `harmonics = 1`): 2nd harmonic −11 dB and 3rd
 //! harmonic −14 dB relative to the note, everything above the 4th < −40 dB; the output peak rises by
-//! < 4 dB (test-enforced) on top of the shelf. At the default `harmonics = 0.3` the harmonics are
-//! ≈ 10 dB lower still. The shelf boost is included in the auto-headroom computation; the limiter
-//! catches the rest.
+//! < 4 dB (test-enforced) on top of the shelf, before the scaling of step 4. At the default
+//! `harmonics = 0.3` the harmonics are ≈ 10 dB lower still. The shelf boost is included in the
+//! auto-headroom computation.
 
 use crate::api::{BassEnhancerConfig, FilterKind};
 use crate::dsp::biquad::{BUTTERWORTH_Q, FilterSpec, MonoState, StereoState};
@@ -166,9 +168,12 @@ impl BassStage {
                 .zip(&self.harm)
                 .enumerate()
             {
-                let v = self.mix.at(off + i) * h;
-                fr[0] += v;
-                fr[1] += v;
+                let mix = self.mix.at(off + i);
+                let v = mix * h;
+                // Room for the harmonics, also without auto headroom (see the module docs).
+                let room = 1.0 / (1.0 + mix);
+                fr[0] = room * (fr[0] + v);
+                fr[1] = room * (fr[1] + v);
             }
         }
     }

@@ -5,7 +5,7 @@ import i18n from "@/i18n";
 import { registerShutdownTask } from "@/app/windowClose";
 import { readPersisted, writePersisted } from "@/lib/persist";
 import { useSettings } from "@/settings/store";
-import { upcomingContextItems, usePlayer, type PlayerState } from "./store";
+import { flushPosition, upcomingContextItems, usePlayer, type PlayerState } from "./store";
 
 /**
  * "Continue where you left off": the queue and position are saved locally and (for servers that
@@ -119,17 +119,24 @@ function hydrated(): Promise<void> {
   });
 }
 
+/** The connection this was done for: the shell also comes back after the add-server form. */
+let resumedFor: MusicProvider | null = null;
+
 /** Startup: continue locally or adopt a newer queue from another device. */
 export async function resumeAtStartup(): Promise<void> {
   await hydrated();
   const provider = useSession.getState().provider;
-  if (!provider) return;
+  if (!provider || provider === resumedFor) return;
+  resumedFor = provider;
+  const { startNonce, seekNonce, isPlaying } = usePlayer.getState();
   const [local, remote] = await Promise.all([
     readPersisted<ResumeMeta>(FILE, META_KEY).catch(() => null),
     fetchRemote(provider),
   ]);
   const remoteAt = remote?.changedAt ? Date.parse(remote.changedAt) : null;
   const s = usePlayer.getState();
+  // The user was faster than the server: keep what they started.
+  if (s.startNonce !== startNonce || s.seekNonce !== seekNonce || s.isPlaying !== isPlaying) return;
   const decision = decideResume({
     local: local && local.serverId === provider.server.id ? local : null,
     remoteAt: remoteAt !== null && Number.isFinite(remoteAt) ? remoteAt : null,
@@ -153,6 +160,8 @@ async function saveNow(): Promise<void> {
     serverId: provider?.server.id ?? null,
   };
   await writePersisted(FILE, META_KEY, meta).catch(() => {});
+  // The store writes the position only now and then while playing; this is also the save on close.
+  await flushPosition().catch(() => {});
   if (!provider?.savePlayQueue || !useSettings.getState().syncPlayQueue || useSession.getState().offline) {
     return;
   }

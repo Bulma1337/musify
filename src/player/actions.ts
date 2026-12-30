@@ -60,7 +60,7 @@ export async function cycleShuffle(provider: MusicProvider | null): Promise<void
     player.setShuffle("off");
     return;
   }
-  const originals = player.contextItems.filter((i) => !i.recommended);
+  const originals = player.contextItems.filter((i) => !i.recommended && !i.removed);
   const seeds = [...originals].sort(() => Math.random() - 0.5).slice(0, 3);
   const lists = await Promise.all(
     seeds.map((s) => provider.getSimilarTracks(s.track.id, 15).catch(() => [])),

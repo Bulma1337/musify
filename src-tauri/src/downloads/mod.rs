@@ -315,13 +315,22 @@ pub async fn downloads_lyrics_write(
     audio_path: String,
     text: String,
 ) -> Result<bool, String> {
-    blocking(&state, move |m| {
-        let path = lyrics_sidecar(m, &audio_path)?;
-        if path.exists() {
-            return Ok(false);
-        }
-        std::fs::write(&path, text.as_bytes()).map_err(|e| e.to_string())?;
-        Ok(true)
-    })
-    .await
+    blocking(&state, move |m| write_lyrics(m, &audio_path, &text)).await
+}
+
+fn write_lyrics(manager: &Manager, audio_path: &str, text: &str) -> Result<bool, String> {
+    let path = lyrics_sidecar(manager, audio_path)?;
+    if path.exists() {
+        return Ok(false);
+    }
+    std::fs::write(&path, text.as_bytes()).map_err(|e| e.to_string())?;
+    // Remember that this file is ours: only such a `.lrc` is deleted with its track. The path as
+    // the frontend got it (not the canonical one) matches the database's spelling.
+    if let Ok(relative) = std::path::Path::new(audio_path).strip_prefix(manager.dir()) {
+        let relative = paths::to_db_path(&relative.with_extension("lrc"));
+        manager
+            .db()
+            .with(|c| store::add_lyrics_path(c, &relative))?;
+    }
+    Ok(true)
 }

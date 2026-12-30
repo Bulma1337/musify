@@ -1,5 +1,7 @@
-import { fakeTracks } from "@/test/fakeProvider";
-import { decideResume, queueSnapshot } from "./resume";
+import { useSession } from "@/api/session";
+import type { SavedPlayQueue } from "@/api/provider";
+import { createFakeProvider, fakeTracks } from "@/test/fakeProvider";
+import { decideResume, queueSnapshot, resumeAtStartup } from "./resume";
 import { usePlayer } from "./store";
 
 const MIN = 60_000;
@@ -95,5 +97,46 @@ describe("queueSnapshot and restoreQueue", () => {
     expect(s.current?.track.id).toBe("t1");
     expect(s.isPlaying).toBe(true);
     expect(s.startNonce).toBe(before + 1);
+  });
+});
+
+describe("resumeAtStartup", () => {
+  const remote = (): SavedPlayQueue => ({
+    trackIds: fakeTracks.map((t) => t.id),
+    tracks: fakeTracks,
+    currentId: fakeTracks[1]!.id,
+    positionMs: 42_000,
+    changedAt: new Date().toISOString(),
+  });
+  const connectWith = (getPlayQueue: () => Promise<SavedPlayQueue | null>) => {
+    const provider = Object.assign(createFakeProvider(), { getPlayQueue });
+    useSession.setState({ provider, status: "ready", offline: false });
+  };
+
+  beforeEach(() => usePlayer.getState().resetQueue());
+
+  it("adopts the server queue once per connection", async () => {
+    const getPlayQueue = vi.fn(async () => remote());
+    connectWith(getPlayQueue);
+    await resumeAtStartup();
+    expect(usePlayer.getState().current?.track.id).toBe(fakeTracks[1]!.id);
+    // The shell comes back after the add-server form was cancelled.
+    usePlayer.getState().resetQueue();
+    await resumeAtStartup();
+    expect(getPlayQueue).toHaveBeenCalledTimes(1);
+    expect(usePlayer.getState().current).toBeNull();
+  });
+
+  it("keeps a track the user started before the server answered", async () => {
+    let answer: (queue: SavedPlayQueue) => void = () => {};
+    connectWith(() => new Promise((resolve) => (answer = resolve)));
+    const resuming = resumeAtStartup();
+    await vi.waitFor(() => expect(usePlayer.persist.hasHydrated()).toBe(true));
+    await new Promise((r) => setTimeout(r));
+    usePlayer.getState().playTracks(fakeTracks, 0, { type: "album", id: "al1", name: "Album" });
+    answer(remote());
+    await resuming;
+    expect(usePlayer.getState().current?.track.id).toBe(fakeTracks[0]!.id);
+    expect(usePlayer.getState().positionMs).toBe(0);
   });
 });

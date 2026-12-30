@@ -1,8 +1,9 @@
 import { useSession } from "@/api/session";
 import { useToasts } from "@/components/ui/toast";
+import { OfflineProvider } from "@/features/downloads/offlineProvider";
 import i18n from "@/i18n";
 import { resetDownloads } from "@/test/downloads";
-import { createFakeProvider, fakeTracks } from "@/test/fakeProvider";
+import { createFakeProvider, fakeServer, fakeTracks } from "@/test/fakeProvider";
 import { startEngineBridge } from "./bridge";
 import type { EngineCommand, EngineEvent } from "./engineTypes";
 import { peekNext, usePlayer } from "./store";
@@ -92,6 +93,28 @@ describe("engine errors", () => {
       },
     });
     expect(usePlayer.getState().current?.key).toBe(third!.key);
+  });
+
+  const goOffline = () => useSession.setState({ provider: new OfflineProvider(fakeServer), offline: true });
+
+  it("stops, with a message, on a track that has no source", () => {
+    usePlayer.getState().playTracks(fakeTracks.slice(0, 3), 0, context);
+    goOffline();
+    engine.sent.length = 0;
+    usePlayer.getState().next();
+
+    expect(sent()).toEqual([{ type: "stop" }]);
+    expect(usePlayer.getState().isPlaying).toBe(false);
+    expect(useToasts.getState().toasts.map((t) => t.message)).toEqual([
+      i18n.t("player.trackUnavailable", { title: fakeTracks[1]!.title }),
+    ]);
+  });
+
+  it("drops the preload when the next entry has no source", () => {
+    usePlayer.getState().playTracks(fakeTracks.slice(0, 3), 0, context);
+    goOffline();
+    usePlayer.getState().addToQueue([fakeTracks[8]!]);
+    expect(lastNext()).toEqual({ type: "setNext", track: null });
   });
 
   it("keeps the queue when the network fails (offline check instead)", () => {

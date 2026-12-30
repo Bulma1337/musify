@@ -233,7 +233,9 @@ export function mapStructuredLyrics(list: WireStructuredLyrics[] | undefined): L
     return line;
   });
 
-  const lyrics: Lyrics = { synced, lines, offsetMs: entry.offset ?? 0, source: "server" };
+  // OpenSubsonic's positive offset means "appears earlier"; the model adds it to the line times.
+  const offsetMs = entry.offset ? -entry.offset : 0;
+  const lyrics: Lyrics = { synced, lines, offsetMs, source: "server" };
   if (entry.lang && entry.lang !== "xxx") lyrics.language = entry.lang;
   return lyrics;
 }

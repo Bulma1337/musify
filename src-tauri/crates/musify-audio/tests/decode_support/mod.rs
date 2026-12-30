@@ -82,6 +82,27 @@ pub fn decode_all(dec: &mut Decoder) -> Vec<f64> {
     }
 }
 
+/// A silent 16-bit PCM WAV built in memory, with whatever sample rate the header should claim.
+pub fn wav_bytes(rate: u32, channels: u16, frames: u32) -> Vec<u8> {
+    let align = channels * 2;
+    let data_len = frames * u32::from(align);
+    let mut w = Vec::new();
+    w.extend_from_slice(b"RIFF");
+    w.extend_from_slice(&(36 + data_len).to_le_bytes());
+    w.extend_from_slice(b"WAVEfmt ");
+    w.extend_from_slice(&16u32.to_le_bytes());
+    w.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    w.extend_from_slice(&channels.to_le_bytes());
+    w.extend_from_slice(&rate.to_le_bytes());
+    w.extend_from_slice(&rate.saturating_mul(u32::from(align)).to_le_bytes());
+    w.extend_from_slice(&align.to_le_bytes());
+    w.extend_from_slice(&16u16.to_le_bytes());
+    w.extend_from_slice(b"data");
+    w.extend_from_slice(&data_len.to_le_bytes());
+    w.resize(w.len() + data_len as usize, 0);
+    w
+}
+
 /// Independent reader for the 16-bit PCM WAV reference (exact `x / 32768`).
 pub fn read_wav16(name: &str) -> (Vec<f64>, u32, usize) {
     let data = std::fs::read(fixture(name)).unwrap();

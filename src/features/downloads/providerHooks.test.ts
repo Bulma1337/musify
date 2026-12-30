@@ -40,6 +40,17 @@ describe("decorateProvider", () => {
     expect(onNetworkError).toHaveBeenCalledTimes(2);
   });
 
+  it("reports a proxy in front of a stopped server, but no error of the server itself", async () => {
+    const base = raw();
+    vi.spyOn(base, "getAlbum").mockRejectedValue(new ProviderError("server", "bad gateway", 502));
+    vi.spyOn(base, "getArtist").mockRejectedValue(new ProviderError("server", "broken", 500));
+    const provider = decorateProvider(base, { onNetworkError });
+    await expect(provider.getArtist("ar1")).rejects.toMatchObject({ code: 500 });
+    expect(onNetworkError).not.toHaveBeenCalled();
+    await expect(provider.getAlbum("al1")).rejects.toMatchObject({ code: 502 });
+    expect(onNetworkError).toHaveBeenCalledTimes(1);
+  });
+
   it("ignores other errors", async () => {
     const provider = decorateProvider(raw(), { onNetworkError });
     await expect(provider.getAlbum("missing")).rejects.toMatchObject({ kind: "notFound" });

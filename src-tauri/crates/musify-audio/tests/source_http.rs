@@ -532,6 +532,27 @@ fn prefetch_downloads_in_background_and_cancel_keeps_partial() {
 }
 
 #[test]
+fn cancelling_a_prefetch_keeps_the_download_of_a_reader() {
+    let data = test_data(MB, 13);
+    let server = TestServer::start(
+        data.clone(),
+        ServerConfig {
+            throttle: Some((32 * 1024, Duration::from_millis(20))),
+            ..Default::default()
+        },
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let (mgr, events) = manager(dir.path(), 1 << 30);
+    let key = "srv:current:raw";
+    let loc = http_location(server.url("/current"), key);
+    mgr.prefetch(&loc);
+    let mut src = mgr.open(&loc, 0).unwrap().source;
+    mgr.cancel_prefetch(key);
+    assert!(read_all(src.as_mut()) == data);
+    events.wait_completed(key);
+}
+
+#[test]
 fn local_files_are_seekable_sources() {
     let data = test_data(300_000, 11);
     let dir = tempfile::tempdir().unwrap();

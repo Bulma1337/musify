@@ -12,6 +12,9 @@
 //!   evicting entries that are currently open.
 //! - Error documents are never cached: Subsonic servers answer errors (e.g. a track that is gone)
 //!   with 200 and a JSON/XML body, which fails with `SourceError::Server` (see `error_document.rs`).
+//!   Empty bodies fail the same way.
+//! - Bytes of two versions are never mixed: resumed requests carry `If-Range`, and a changed
+//!   length, validator or re-received byte discards the entry.
 //!
 //! Implementation notes:
 //! - Cache entry `<dir>/<sha256(cache_key)>.data` (sparse data, written at absolute offsets) plus
@@ -69,6 +72,7 @@ pub trait ByteSource: Read + Seek + Send + Sync {
 #[derive(Clone, Debug)]
 pub struct CacheConfig {
     pub dir: PathBuf,
+    /// Applied when the cache grows or `set_cache_limit` is called, not at startup.
     pub max_bytes: u64,
 }
 
@@ -208,11 +212,12 @@ impl SourceManager {
             return Ok(Box::new(file.with_guard(Box::new(r))));
         }
         // Start the download and wait for the response headers so that `is_seekable` and
-        // `byte_len` are known when the decoder probes.
+        // `byte_len` are known when the decoder probes, and a partial entry is known to still
+        // match the server's file.
         let deadline = std::time::Instant::now() + OPEN_TIMEOUT;
         let mut st = entry.state.lock();
         self.inner.spawn_downloader(&entry, &mut st);
-        while !st.complete && st.seekable.is_none() {
+        while !st.complete && (st.seekable.is_none() || st.unverified) {
             if let Some(err) = st.error.clone() {
                 drop(st);
                 return Err(err.to_source_error());

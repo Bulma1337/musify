@@ -18,7 +18,7 @@ import { Toaster } from "@/components/ui/Toaster";
 import { DownloadsController } from "@/features/downloads/DownloadsController";
 import { OfflineBanner } from "@/features/downloads/OfflineBanner";
 import { inTauri } from "@/lib/platform";
-import { startEngineBridge } from "@/player/bridge";
+import { ensureEngineBridge } from "@/player/bridge";
 import { useThumbBar } from "@/player/thumbBar";
 import { useAppearance } from "@/settings/appearance";
 import { startEngineSettingsSync } from "@/settings/engineSync";
@@ -129,7 +129,8 @@ export function AppShell() {
   useZoom();
   useGlobalShortcuts();
   useAppearance();
-  useEffect(() => startEngineBridge(), []);
+  // No cleanup: the bridge outlives the shell.
+  useEffect(() => ensureEngineBridge(), []);
   useEffect(() => startEngineSettingsSync(), []);
   useEffect(() => {
     void resumeAtStartup();

@@ -7,7 +7,7 @@
 //!
 //! Lock order: a job's `phase` → `queue`. The `queue` lock is never held while taking a `phase`.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -146,6 +146,16 @@ struct Queue {
     jobs: HashMap<TrackKey, Arc<Job>>,
     shutdown: bool,
     moving: bool,
+    /// A move that a quit interrupted is being finished; file operations wait for it.
+    recovering: bool,
+}
+
+/// A folder move in progress, stored so that a quit in the middle can be finished at the next start.
+#[derive(Serialize, Deserialize)]
+struct PendingMove {
+    to: String,
+    /// What is being moved, as database paths.
+    files: Vec<String>,
 }
 
 #[derive(Default)]
@@ -184,6 +194,8 @@ struct Inner {
     dir: RwLock<PathBuf>,
     queue: Mutex<Queue>,
     cond: Condvar,
+    /// Signalled when an interrupted folder move is over (`cond` wakes workers only).
+    recovered: Condvar,
     reporter: Reporter,
     retry: RetryPolicy,
     clients: Mutex<[Option<BlockingClient>; 2]>,
@@ -204,11 +216,20 @@ impl Manager {
         if let Err(e) = db.with(|c| store::reset_interrupted(c)) {
             log::warn!("cannot reset interrupted downloads: {e}");
         }
+        let pending_move = db
+            .with(|c| store::get_setting(c, store::SETTING_MOVE))
+            .ok()
+            .flatten();
         let inner = Arc::new(Inner {
             db,
             dir: RwLock::new(dir),
-            queue: Mutex::new(Queue::default()),
+            queue: Mutex::new(Queue {
+                moving: pending_move.is_some(),
+                recovering: pending_move.is_some(),
+                ..Queue::default()
+            }),
             cond: Condvar::new(),
+            recovered: Condvar::new(),
             reporter: Reporter::default(),
             retry,
             clients: Mutex::new([None, None]),
@@ -227,6 +248,13 @@ impl Manager {
             .name("musify-download-events".into())
             .spawn(move || ticker(weak))
             .expect("spawn download event ticker");
+        if let Some(record) = pending_move {
+            let inner = Arc::clone(&inner);
+            thread::Builder::new()
+                .name("musify-download-move".into())
+                .spawn(move || inner.resume_move(&record))
+                .expect("spawn download folder move");
+        }
         Self { inner }
     }
 
@@ -246,6 +274,7 @@ impl Manager {
     /// left alone; a failed or interrupted one is started again.
     pub fn enqueue(&self, jobs: Vec<EnqueueJob>) -> Result<(), String> {
         let inner = &self.inner;
+        drop(inner.settled_queue());
         let dir = inner.dir();
         for req in jobs {
             let key = req.key();
@@ -305,7 +334,7 @@ impl Manager {
 
     /// Stops the given downloads and deletes their files and rows.
     pub fn remove_tracks(&self, keys: &[TrackKey]) -> Result<(), String> {
-        if lock(&self.inner.queue).moving {
+        if self.inner.settled_queue().moving {
             return Err("the downloads folder is being moved".into());
         }
         for key in keys {
@@ -371,28 +400,48 @@ impl Manager {
     /// Deletes every download and collection of every server.
     pub fn remove_all(&self) -> Result<(), String> {
         let inner = &self.inner;
-        if lock(&inner.queue).moving {
+        if inner.settled_queue().moving {
             return Err("the downloads folder is being moved".into());
         }
         let rows = inner.db.with(|c| store::all_tracks(c))?;
         for row in &rows {
             inner.remove_track(&TrackKey::new(&row.server_id, &row.track_id))?;
         }
-        // Collections and the covers saved next to the tracks.
+        // Collections, and what was saved next to the tracks: covers and any lyrics left over.
         let covers = inner.db.with(|c| store::all_cover_paths(c))?;
+        let lyrics = inner.db.with(|c| store::all_lyrics_paths(c))?;
         let dir = inner.dir();
-        for rel in &covers {
-            if let Some(path) = paths::from_db_path(&dir, rel) {
-                let _ = fs::remove_file(&path);
-                if let Some(parent) = path.parent() {
-                    inner.prune(parent);
-                }
-            }
+        let saved: Vec<PathBuf> = covers
+            .iter()
+            .chain(&lyrics)
+            .filter_map(|rel| paths::from_db_path(&dir, rel))
+            .collect();
+        for path in &saved {
+            let _ = fs::remove_file(path);
+        }
+        for parent in saved.iter().filter_map(|p| p.parent()) {
+            inner.prune(parent);
         }
         inner.db.with(|c| {
-            c.execute_batch("DELETE FROM download_collections; DELETE FROM download_covers;")
+            c.execute_batch(
+                "DELETE FROM download_collections; DELETE FROM download_covers;
+                 DELETE FROM download_lyrics;",
+            )
         })?;
-        let _ = fs::remove_dir_all(dir.join(PARTIAL_DIR));
+        // Partial files by name: whatever else is in that folder is not ours.
+        let partial = dir.join(PARTIAL_DIR);
+        if let Ok(entries) = fs::read_dir(&partial) {
+            for entry in entries.flatten() {
+                if entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(paths::is_part_file_name)
+                {
+                    let _ = fs::remove_file(entry.path());
+                }
+            }
+            let _ = fs::remove_dir(&partial);
+        }
         Ok(())
     }
 
@@ -423,7 +472,8 @@ impl Manager {
         })
     }
 
-    /// Moves the downloads folder, with its files, to `new_dir`. Fails while downloads are running.
+    /// Moves the downloads folder, with Musify's files, to `new_dir`. Fails while downloads are
+    /// running. Other files in the old folder stay where they are.
     pub fn move_folder(
         &self,
         new_dir: &Path,
@@ -431,20 +481,13 @@ impl Manager {
     ) -> Result<(), String> {
         let inner = &self.inner;
         {
-            let mut queue = lock(&inner.queue);
+            let mut queue = inner.settled_queue();
             if queue.moving || !queue.jobs.is_empty() {
                 return Err("busy".into());
             }
             queue.moving = true;
         }
-        let old = inner.dir();
-        let result = super::storage::move_dir(&old, new_dir, progress).and_then(|()| {
-            inner
-                .db
-                .with(|c| store::set_setting(c, store::SETTING_DIR, &new_dir.to_string_lossy()))?;
-            *inner.dir.write().unwrap_or_else(|e| e.into_inner()) = new_dir.to_path_buf();
-            Ok(())
-        });
+        let result = inner.move_to(new_dir, false, &[], progress);
         lock(&inner.queue).moving = false;
         result
     }
@@ -557,6 +600,160 @@ impl Inner {
         }
     }
 
+    /// The queue, once a folder move that a quit had interrupted is finished.
+    fn settled_queue(&self) -> MutexGuard<'_, Queue> {
+        let mut queue = lock(&self.queue);
+        while queue.recovering {
+            queue = self
+                .recovered
+                .wait(queue)
+                .unwrap_or_else(|e| e.into_inner());
+        }
+        queue
+    }
+
+    /// Musify's own files below `base`, as relative paths: downloads and their lyrics, the covers and
+    /// lyrics it saved, partial files, and `recorded` (files of an interrupted move, which may have
+    /// left `base` already). Everything else in the folder belongs to the user.
+    fn owned_files(&self, base: &Path, recorded: &[String]) -> Result<Vec<PathBuf>, String> {
+        let (rows, covers, lyrics) = self.db.with(|c| {
+            Ok((
+                store::all_tracks(c)?,
+                store::all_cover_paths(c)?,
+                store::all_lyrics_paths(c)?,
+            ))
+        })?;
+        let recorded: HashSet<&str> = recorded.iter().map(String::as_str).collect();
+        let mut stored: BTreeSet<String> = covers.into_iter().chain(lyrics).collect();
+        stored.extend(recorded.iter().map(|p| p.to_string()));
+        for path in rows.into_iter().filter_map(|r| r.path) {
+            // The lyrics next to a download go where it goes, whoever wrote them.
+            stored.insert(paths::lyrics_db_path(&path));
+            stored.insert(path);
+        }
+        if let Ok(entries) = fs::read_dir(base.join(PARTIAL_DIR)) {
+            for entry in entries.flatten() {
+                if let Some(name) = entry.file_name().to_str()
+                    && paths::is_part_file_name(name)
+                {
+                    stored.insert(format!("{PARTIAL_DIR}/{name}"));
+                }
+            }
+        }
+        Ok(stored
+            .iter()
+            .filter(|p| {
+                recorded.contains(p.as_str())
+                    || paths::from_db_path(base, p).is_some_and(|f| f.is_file())
+            })
+            .filter_map(|p| paths::from_db_path(Path::new(""), p))
+            .collect())
+    }
+
+    /// Moves the folder and remembers it. The move is on record while it runs; `resume` finishes one
+    /// from such a record.
+    fn move_to(
+        &self,
+        new_dir: &Path,
+        resume: bool,
+        recorded: &[String],
+        progress: &mut dyn FnMut(super::storage::MoveProgress),
+    ) -> Result<(), String> {
+        let old = self.dir();
+        let files = self.owned_files(&old, recorded)?;
+        let record = serde_json::to_string(&PendingMove {
+            to: new_dir.to_string_lossy().into_owned(),
+            files: files.iter().map(|f| paths::to_db_path(f)).collect(),
+        })
+        .map_err(|e| e.to_string())?;
+        self.db
+            .with(|c| store::set_setting(c, store::SETTING_MOVE, &record))?;
+        let moved = super::storage::move_files(&old, new_dir, &files, resume, progress);
+        if moved.is_ok() {
+            // Gone only when empty.
+            let _ = fs::remove_dir(old.join(PARTIAL_DIR));
+            self.db
+                .with(|c| store::set_setting(c, store::SETTING_DIR, &new_dir.to_string_lossy()))?;
+            *self.dir.write().unwrap_or_else(|e| e.into_inner()) = new_dir.to_path_buf();
+        }
+        // Only a move that left files on both sides has to be finished later.
+        if !moved.as_ref().is_err_and(|e| e.split) {
+            self.db
+                .with(|c| store::delete_setting(c, store::SETTING_MOVE))?;
+        }
+        moved.map_err(|e| e.message)
+    }
+
+    /// Finishes the folder move that a quit interrupted.
+    fn resume_move(&self, record: &str) {
+        let forget = || {
+            let _ = self
+                .db
+                .with(|c| store::delete_setting(c, store::SETTING_MOVE));
+        };
+        match serde_json::from_str::<PendingMove>(record) {
+            Ok(pending) => {
+                let (old, new) = (self.dir(), PathBuf::from(&pending.to));
+                if old == new {
+                    forget();
+                } else if old.is_dir() {
+                    // Without the old folder (e.g. an unplugged drive) it is tried again next time.
+                    match self.move_to(&new, true, &pending.files, &mut |_| {}) {
+                        Ok(()) => self.report_paths(),
+                        Err(e) => log::warn!("cannot finish moving the downloads folder: {e}"),
+                    }
+                }
+            }
+            Err(e) => {
+                log::warn!("unreadable record of a folder move: {e}");
+                forget();
+            }
+        }
+        let mut queue = lock(&self.queue);
+        queue.moving = false;
+        queue.recovering = false;
+        drop(queue);
+        self.recovered.notify_all();
+    }
+
+    /// Tells the frontend where the finished files are now; it may have listed them before.
+    fn report_paths(&self) {
+        let Ok(rows) = self.db.with(|c| store::all_tracks(c)) else {
+            return;
+        };
+        let dir = self.dir();
+        for row in rows.iter().filter(|r| r.state == STATE_DONE) {
+            let Some(path) = row
+                .path
+                .as_deref()
+                .and_then(|p| paths::from_db_path(&dir, p))
+            else {
+                continue;
+            };
+            let key = TrackKey::new(&row.server_id, &row.track_id);
+            let size = row.size_bytes.max(0) as u64;
+            let mut update = DownloadUpdate::new(&key, STATE_DONE);
+            update.bytes_done = size;
+            update.bytes_total = Some(size);
+            update.size_bytes = size;
+            update.path = Some(path.to_string_lossy().into_owned());
+            self.reporter.push(&key, update);
+        }
+    }
+
+    /// Deletes the partial file of a job that is over, unless a newer download of the same track and
+    /// quality writes to it by now.
+    fn discard_part(&self, job: &Job, part: &Path) {
+        // Held while deleting, so that no new job can start in between.
+        let queue = lock(&self.queue);
+        let reused = queue.jobs.get(&job.key).is_some_and(|j| {
+            !std::ptr::eq(Arc::as_ptr(j), job) && j.req.quality == job.req.quality
+        });
+        if !reused {
+            transfer::remove_part(part);
+        }
+    }
+
     fn part_path(&self, req: &EnqueueJob) -> PathBuf {
         self.dir().join(PARTIAL_DIR).join(paths::part_file_name(
             &req.server_id,
@@ -604,14 +801,13 @@ impl Inner {
             );
             match result {
                 Ok(fetched) => break fetched,
-                Err(TransferError::Cancelled) => {
-                    let _ = fs::remove_file(&part);
-                    return;
+                // A cancelled request may also end in an error, long after the job is gone.
+                Err(e) if e == TransferError::Cancelled || job.cancel.load(Ordering::Relaxed) => {
+                    return self.discard_part(job, &part);
                 }
                 Err(e) if e.retryable() && attempt < self.retry.max_attempts => {
                     if !self.sleep_unless_cancelled(job, self.retry.delay(attempt)) {
-                        let _ = fs::remove_file(&part);
-                        return;
+                        return self.discard_part(job, &part);
                     }
                     attempt += 1;
                 }
@@ -621,7 +817,7 @@ impl Inner {
                         e,
                         TransferError::Http(_) | TransferError::Server(_) | TransferError::Io(_)
                     ) {
-                        let _ = fs::remove_file(&part);
+                        self.discard_part(job, &part);
                     }
                     return self.fail(job, e.message());
                 }
@@ -658,8 +854,7 @@ impl Inner {
         let key = &job.key;
         let mut phase = lock(&job.phase);
         if *phase != Phase::Running {
-            let _ = fs::remove_file(part);
-            return;
+            return self.discard_part(job, part);
         }
         *phase = Phase::Finalizing;
 
@@ -729,7 +924,15 @@ impl Inner {
         for ext in ["jpg", "png", "webp"] {
             let existing = album_dir.join(format!("cover.{ext}"));
             if existing.is_file() {
-                if let Some(rel) = relative_of(&existing) {
+                // Only an image Musify saved is recorded: the records say which files it may move
+                // and delete, so a cover of the user's stays out of them.
+                let ours = relative_of(&existing).and_then(|rel| {
+                    let saved = self.db.with(|c| store::all_cover_paths(c)).ok()?;
+                    saved
+                        .into_iter()
+                        .find(|p| p.to_lowercase() == rel.to_lowercase())
+                });
+                if let Some(rel) = ours {
                     let _ = self
                         .db
                         .with(|c| store::set_cover_path(c, server_id, &cover.cover_ref, &rel));
@@ -789,16 +992,15 @@ impl Inner {
         let dir = self.dir();
         if let Some(row) = &row {
             quality = Some(row.quality.clone());
-            if let Some(path) = row
-                .path
-                .as_deref()
-                .and_then(|p| paths::from_db_path(&dir, p))
+            if let Some(stored) = row.path.as_deref()
+                && let Some(path) = paths::from_db_path(&dir, stored)
             {
                 match fs::remove_file(&path) {
                     Ok(()) => {}
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                     Err(e) => log::warn!("cannot delete a downloaded file: {e}"),
                 }
+                self.remove_lyrics(key, &dir, stored)?;
                 if let Some(parent) = path.parent() {
                     self.prune(parent);
                 }
@@ -810,28 +1012,55 @@ impl Inner {
                 &key.track_id,
                 &quality,
             ));
-            let _ = fs::remove_file(part);
+            transfer::remove_part(&part);
         }
         self.db.with(|c| store::delete_track(c, key))?;
         self.reporter.push(key, DownloadUpdate::new(key, "removed"));
         Ok(())
     }
 
-    /// Removes `dir` and its parents up to the downloads folder when nothing but cover images is left.
+    /// Deletes the lyrics Musify saved for a downloaded file, unless another download shares them.
+    /// A `.lrc` that is not on record is the user's and stays.
+    fn remove_lyrics(&self, key: &TrackKey, dir: &Path, stored: &str) -> Result<(), String> {
+        let sidecar = paths::lyrics_db_path(stored);
+        if !self.db.with(|c| store::is_lyrics_path(c, &sidecar))? {
+            return Ok(());
+        }
+        // `<folder>/<name>.`: what the other files with this name start with.
+        let stem = sidecar.trim_end_matches("lrc");
+        let others = self
+            .db
+            .with(|c| store::other_paths_starting_with(c, key, stem))?;
+        if others.iter().any(|p| paths::lyrics_db_path(p) == sidecar) {
+            return Ok(());
+        }
+        if let Some(file) = paths::from_db_path(dir, &sidecar) {
+            let _ = fs::remove_file(file);
+        }
+        self.db.with(|c| store::delete_lyrics_path(c, &sidecar))
+    }
+
+    /// Removes `dir` and its parents up to the downloads folder when nothing but Musify's cover
+    /// images is left.
     fn prune(&self, start: &Path) {
         let base = self.dir();
+        let covers = self
+            .db
+            .with(|c| store::all_cover_paths(c))
+            .unwrap_or_default();
+        // A saved (or half-saved) cover; anything else keeps the folder, also other `cover.*` files.
+        let ours = |p: &Path| {
+            p.file_name().is_some_and(|n| n == "cover.tmp")
+                || p.strip_prefix(&base)
+                    .is_ok_and(|rel| covers.contains(&paths::to_db_path(rel)))
+        };
         let mut current = start.to_path_buf();
         while current != base && current.starts_with(&base) {
             let Ok(entries) = fs::read_dir(&current) else {
                 break;
             };
             let names: Vec<_> = entries.flatten().map(|e| e.path()).collect();
-            let only_covers = names.iter().all(|p| {
-                p.file_name()
-                    .and_then(|n| n.to_str())
-                    .is_some_and(|n| n.starts_with("cover."))
-            });
-            if !only_covers {
+            if !names.iter().all(|p| ours(p)) {
                 break;
             }
             for cover in &names {
@@ -871,8 +1100,7 @@ fn image_extension(bytes: &[u8], content_type: Option<&str>) -> &'static str {
 
 /// Paths (relative, `/`-separated) of all files below `dir`, for diagnostics and tests.
 #[cfg(test)]
-pub fn files_below(dir: &Path) -> std::collections::HashSet<String> {
-    use std::collections::HashSet;
+pub fn files_below(dir: &Path) -> HashSet<String> {
     fn walk(base: &Path, dir: &Path, out: &mut HashSet<String>) {
         let Ok(entries) = fs::read_dir(dir) else {
             return;

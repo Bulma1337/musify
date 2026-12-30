@@ -171,6 +171,7 @@ let control: BridgeControl | null = null;
 export async function connectNetworkDevice(deviceId: string): Promise<void> {
   const network = useNetwork.getState();
   if (network.connecting || network.active?.device.id === deviceId) return;
+  const previous = network.active;
   const name = network.devices.find((d) => d.id === deviceId)?.name ?? "";
   useNetwork.setState({ connecting: deviceId });
   try {
@@ -180,6 +181,9 @@ export async function connectNetworkDevice(deviceId: string): Promise<void> {
   } catch {
     useNetwork.setState({ connecting: null });
     toastError(i18n.t("output.network.connectFailed", { name }));
+    // The backend ends the previous speaker's session before it tries the new one, and that end is
+    // ignored while connecting: come back to this computer instead of showing a speaker that is gone.
+    if (previous) await control?.toLocal(false);
   }
 }
 
@@ -187,6 +191,18 @@ export async function connectNetworkDevice(deviceId: string): Promise<void> {
 export async function disconnectNetworkDevice(): Promise<void> {
   if (!useNetwork.getState().active) return;
   await control?.toLocal(usePlayer.getState().isPlaying);
+}
+
+let appBridge = false;
+
+/**
+ * Starts the bridge once, for the life of the app. The shell unmounts for the add-server form and
+ * while connecting, and only the bridge knows that a network speaker is playing.
+ */
+export function ensureEngineBridge(): void {
+  if (appBridge) return;
+  appBridge = true;
+  startEngineBridge();
 }
 
 /**
@@ -200,8 +216,6 @@ export function startEngineBridge(): () => void {
   /** Where playback runs. Events of the other target are ignored, except for the listening history. */
   let target: "local" | "network" = "local";
   let device: SessionInfo | null = null;
-  /** This computer's volume while a speaker uses the volume control. */
-  let savedVolume: { volume: number; muted: boolean } | null = null;
   const send = (command: EngineCommand) => {
     if (target === "network") networkApi.send(command as RemoteCommand);
     else local.send(command);
@@ -272,16 +286,25 @@ export function startEngineBridge(): () => void {
     const wanted = item.key === state.current?.key ? `${item.key}#${++repeatCounter}` : item.key;
     if (!force && nextId !== null && baseKey(nextId) === item.key && item.key !== state.current?.key) return;
     const source = toSource(wanted, item.track, state);
-    if (!source) return;
-    nextId = wanted;
+    // Without a source the engine still has to drop what it preloaded: that entry isn't next any more.
+    nextId = source ? wanted : null;
     send({ type: "setNext", track: source });
   }
 
   function play(state: PlayerState) {
     if (!state.current) return;
-    loadedKey = state.current.key;
     const source = toSource(state.current.key, state.current.track, state);
-    if (!source) return;
+    if (!source) {
+      // Offline and not downloaded: the engine must not go on with the track before under this name.
+      // With nothing loaded there is no stop, which would reset a restored position.
+      if (loadedKey !== null) send({ type: "stop" });
+      loadedKey = null;
+      nextId = null;
+      apply(() => usePlayer.getState().setPlaying(false));
+      toastError(i18n.t("player.trackUnavailable", { title: state.current.track.title }));
+      return;
+    }
+    loadedKey = state.current.key;
     nextId = null;
     send({
       type: "play",
@@ -408,7 +431,7 @@ export function startEngineBridge(): () => void {
   function toNetwork(info: SessionInfo) {
     const state = usePlayer.getState();
     if (target === "local") {
-      savedVolume = { volume: state.volume, muted: state.muted };
+      apply(() => usePlayer.getState().holdLocalVolume());
       local.send({ type: "stop" });
     }
     target = "network";
@@ -433,14 +456,7 @@ export function startEngineBridge(): () => void {
     useNetwork.setState({ active: null });
     await networkApi.disconnect().catch(() => {});
     if (target !== "local") return;
-    const saved = savedVolume;
-    savedVolume = null;
-    if (saved) {
-      apply(() => {
-        usePlayer.getState().setVolume(saved.volume);
-        if (saved.muted) usePlayer.getState().toggleMute();
-      });
-    }
+    apply(() => usePlayer.getState().restoreLocalVolume());
     const state = usePlayer.getState();
     local.send({ type: "setVolume", volume: state.muted ? 0 : state.volume });
     apply(() => usePlayer.getState().setPlaying(resume));

@@ -55,7 +55,10 @@ pub(crate) enum MixerMsg {
     /// Report `MixerEvent::Drained(token)` once nothing is playing any more and the output ring
     /// has been read empty.
     NotifyDrained(u64),
-    SetNext(Option<MixSlot>),
+    /// Queue `slot` behind the current track, or start it right away if that one has ended already.
+    SetNext(MixSlot),
+    /// Take a queued track out again, also if it has become the current one in the meantime.
+    Remove(u64),
     /// Worker opened the track: absolute frame of the first ring sample and the total length.
     Ready {
         id: u64,
@@ -88,6 +91,11 @@ pub(crate) enum MixerEvent {
         id: u64,
         transition: Transition,
     },
+    /// The queued track took over at a gapless boundary (sent after the old one's `Ended`).
+    /// `Started` follows with its first audio, which can take a while if it is still opening.
+    Promoted {
+        id: u64,
+    },
     /// Absolute frame (within the track) that is audible right now.
     Position {
         id: u64,
@@ -100,7 +108,7 @@ pub(crate) enum MixerEvent {
         completed: bool,
     },
     Buffering(bool),
-    /// The current track ended with nothing queued.
+    /// The current track ended (or was removed) with nothing queued.
     Idle,
     /// Answer to `MixerMsg::NotifyDrained`.
     Drained(u64),
@@ -174,7 +182,12 @@ impl Slot {
         }
     }
 
+    /// Frames ready to be mixed: none before `Ready`, because only then the position and the gain
+    /// from the file's tags are known.
     fn available_frames(&self) -> usize {
+        if self.start_frame.is_none() {
+            return 0;
+        }
         self.ring.slots() / ENGINE_CHANNELS
     }
 
@@ -398,13 +411,46 @@ impl Mixer {
         self.outgoing.push(slot);
     }
 
+    /// Ends a crossfade in progress and returns the angle its equal-power curves had reached.
+    fn take_crossfade_angle(&mut self) -> Option<f64> {
+        self.crossfade
+            .take()
+            .map(|f| (f.done as f64 / f.len as f64).min(1.0) * FRAC_PI_2)
+    }
+
+    /// Takes a queued track out again. The controller may ask for this just after the track became
+    /// the current one: then it ends here (audio already mixed fades out), and a track that was
+    /// being crossfaded into it comes back.
+    fn remove(&mut self, id: u64) {
+        self.next.take_if(|s| s.id == id);
+        if let Some(mut slot) = self.current.take_if(|s| s.id == id) {
+            let angle = self.take_crossfade_angle();
+            if slot.started {
+                if let Some(a) = angle {
+                    slot.gain *= a.sin();
+                    slot.gain_target *= a.sin();
+                }
+                slot.env_step = -self.switch_step;
+                self.push_outgoing(slot);
+            }
+            if let Some(mut old) = self.fading.take() {
+                if let Some(a) = angle {
+                    old.env *= a.cos();
+                }
+                old.env_step = self.switch_step;
+                self.current = Some(old);
+            }
+        }
+        if self.current.is_none() && self.next.is_none() {
+            self.idle_reported = true;
+            self.emit(MixerEvent::Idle);
+        }
+    }
+
     /// Fades out whatever plays now (manual switch, stop). A crossfade in progress ends here too:
     /// both of its tracks fade out quickly from the level they had reached, so nothing jumps.
     fn fade_out_current(&mut self) {
-        let angle = self
-            .crossfade
-            .take()
-            .map(|f| (f.done as f64 / f.len as f64).min(1.0) * FRAC_PI_2);
+        let angle = self.take_crossfade_angle();
         if let Some(mut old) = self.fading.take() {
             self.emit(MixerEvent::Ended {
                 id: old.id,
@@ -491,8 +537,13 @@ impl Mixer {
             MixerMsg::NotifyDrained(token) => self.drain_token = Some(token),
             MixerMsg::SetNext(slot) => {
                 // A crossfade in progress is unaffected: its incoming track is already `current`.
-                self.next = slot.map(|s| Slot::new(s, Transition::Gapless, self.switch_step));
+                self.next = Some(Slot::new(slot, Transition::Gapless, self.switch_step));
+                if self.current.is_none() {
+                    // The track before it has ended already: no boundary will come any more.
+                    self.promote_next(Some(Transition::Gapless));
+                }
             }
+            MixerMsg::Remove(id) => self.remove(id),
             MixerMsg::Ready {
                 id,
                 start_frame,
@@ -511,6 +562,10 @@ impl Mixer {
             MixerMsg::SetGain { id, gain } => {
                 if let Some(s) = self.slot_mut(id) {
                     s.gain_target = gain;
+                    if s.consumed == 0 {
+                        // Not heard yet: start at this gain instead of gliding to it.
+                        s.gain = gain;
+                    }
                 }
             }
             MixerMsg::SkipToNext => {
@@ -713,6 +768,7 @@ impl Mixer {
                 next.env = 1.0;
                 next.env_step = 0.0;
             }
+            self.emit(MixerEvent::Promoted { id: next.id });
             if next.started {
                 // Already announced (crossfade start).
             } else if next.consumed > 0 || next.available_frames() > 0 {
@@ -772,5 +828,193 @@ impl Mixer {
         let latency = filled + self.chain.latency_frames() as u64;
         let frame = cur.position().saturating_sub(latency);
         self.emit(MixerEvent::Position { id: cur.id, frame });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const RATE: u32 = 44_100;
+
+    fn mixer() -> (Mixer, Consumer<f64>, Receiver<MixerEvent>) {
+        let (out, out_rx) = rtrb::RingBuffer::new(1 << 16);
+        let (tap, _) = rtrb::RingBuffer::new(1024);
+        let (_, msgs) = crossbeam_channel::unbounded();
+        let (events, event_rx) = crossbeam_channel::unbounded();
+        let chain = DspChain::new(RATE);
+        let mixer = Mixer::new(
+            RATE,
+            chain,
+            out,
+            tap,
+            Meters::new(),
+            msgs,
+            events,
+            50.0,
+            None,
+        );
+        (mixer, out_rx, event_rx)
+    }
+
+    /// A decoded track of `frames` frames that all have the value `value`.
+    fn slot(id: u64, value: f64, frames: usize) -> MixSlot {
+        let (mut tx, ring) = rtrb::RingBuffer::new(frames * ENGINE_CHANNELS);
+        for _ in 0..frames * ENGINE_CHANNELS {
+            tx.push(value).unwrap();
+        }
+        MixSlot {
+            id,
+            ring,
+            album_key: None,
+            gain: 1.0,
+        }
+    }
+
+    fn start(m: &mut Mixer, slot: MixSlot) {
+        m.handle(MixerMsg::Start {
+            slot,
+            transition: Transition::Gapless,
+            fade_in: false,
+        });
+    }
+
+    /// The worker opened the track and decoded all of it.
+    fn ready(m: &mut Mixer, id: u64, frames: usize) {
+        m.handle(MixerMsg::Ready {
+            id,
+            start_frame: 0,
+            total_frames: Some(frames as u64),
+        });
+        m.handle(MixerMsg::Finished {
+            id,
+            end_frame: frames as u64,
+        });
+    }
+
+    fn mix(m: &mut Mixer, out: &mut Consumer<f64>, blocks: usize) -> Vec<f64> {
+        for _ in 0..blocks {
+            m.process_block();
+        }
+        std::iter::from_fn(|| out.pop().ok()).collect()
+    }
+
+    #[test]
+    fn a_gain_known_before_the_start_applies_from_the_first_sample() {
+        let (mut m, mut out, _events) = mixer();
+        start(&mut m, slot(1, 0.5, BLOCK_FRAMES));
+        ready(&mut m, 1, BLOCK_FRAMES);
+        m.handle(MixerMsg::SetNext(slot(2, 0.5, BLOCK_FRAMES)));
+        // ReplayGain from the file's tags arrives once the file has been opened.
+        m.handle(MixerMsg::SetGain { id: 2, gain: 0.4 });
+        ready(&mut m, 2, BLOCK_FRAMES);
+
+        let got = mix(&mut m, &mut out, 2);
+        let (first, second) = got.split_at(BLOCK_FRAMES * ENGINE_CHANNELS);
+        assert!(first.iter().all(|&s| s == 0.5));
+        assert!(
+            second.iter().all(|&s| s == 0.5 * 0.4),
+            "gain ramps into the track: {:?}",
+            &second[..8]
+        );
+    }
+
+    #[test]
+    fn a_track_is_not_mixed_before_it_is_ready() {
+        let (mut m, mut out, events) = mixer();
+        start(&mut m, slot(1, 0.5, BLOCK_FRAMES));
+        assert!(mix(&mut m, &mut out, 1).iter().all(|&s| s == 0.0));
+        assert!(events.is_empty());
+        ready(&mut m, 1, BLOCK_FRAMES);
+        assert!(mix(&mut m, &mut out, 1).iter().all(|&s| s == 0.5));
+    }
+
+    #[test]
+    fn a_next_track_set_after_the_end_starts_at_once() {
+        let (mut m, mut out, events) = mixer();
+        start(&mut m, slot(1, 0.5, BLOCK_FRAMES));
+        ready(&mut m, 1, BLOCK_FRAMES);
+        mix(&mut m, &mut out, 2);
+        assert_eq!(events.try_iter().last(), Some(MixerEvent::Idle));
+
+        m.handle(MixerMsg::SetNext(slot(2, 0.25, BLOCK_FRAMES)));
+        ready(&mut m, 2, BLOCK_FRAMES);
+        assert!(mix(&mut m, &mut out, 1).iter().all(|&s| s == 0.25));
+        assert_eq!(
+            events.try_iter().collect::<Vec<_>>(),
+            [
+                MixerEvent::Promoted { id: 2 },
+                MixerEvent::Started {
+                    id: 2,
+                    transition: Transition::Gapless
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_promoted_track_that_is_still_opening_can_be_replaced() {
+        let (mut m, mut out, events) = mixer();
+        start(&mut m, slot(1, 0.5, BLOCK_FRAMES));
+        ready(&mut m, 1, BLOCK_FRAMES);
+        m.handle(MixerMsg::SetNext(slot(2, 0.9, BLOCK_FRAMES)));
+        mix(&mut m, &mut out, 2);
+        assert_eq!(
+            events.try_iter().last(),
+            Some(MixerEvent::Promoted { id: 2 }),
+            "took over without audio"
+        );
+
+        m.handle(MixerMsg::Remove(2));
+        assert_eq!(
+            events.try_iter().collect::<Vec<_>>(),
+            [MixerEvent::Idle],
+            "nothing left"
+        );
+        m.handle(MixerMsg::SetNext(slot(3, 0.25, BLOCK_FRAMES)));
+        ready(&mut m, 3, BLOCK_FRAMES);
+        assert!(mix(&mut m, &mut out, 1).iter().all(|&s| s == 0.25));
+    }
+
+    #[test]
+    fn removing_the_incoming_track_of_a_crossfade_brings_the_old_one_back() {
+        let (mut m, mut out, events) = mixer();
+        let frames = 32 * BLOCK_FRAMES;
+        m.handle(MixerMsg::Crossfade {
+            frames: 8 * BLOCK_FRAMES as u64,
+            skip_same_album: false,
+        });
+        start(&mut m, slot(1, 0.5, frames));
+        ready(&mut m, 1, frames);
+        m.handle(MixerMsg::SetNext(slot(2, 0.25, frames)));
+        ready(&mut m, 2, frames);
+        // The crossfade starts with block 24; take the new track out in the middle of it.
+        mix(&mut m, &mut out, 28);
+        let seen: Vec<_> = events.try_iter().collect();
+        assert!(seen.contains(&MixerEvent::Started {
+            id: 2,
+            transition: Transition::Crossfade
+        }));
+        m.handle(MixerMsg::Remove(2));
+
+        // The 10 ms fade back is over after two blocks.
+        mix(&mut m, &mut out, 2);
+        assert!(mix(&mut m, &mut out, 2).iter().all(|&s| s == 0.5));
+        mix(&mut m, &mut out, 1);
+        assert_eq!(
+            events
+                .try_iter()
+                .filter(|e| !matches!(e, MixerEvent::Position { .. }))
+                .collect::<Vec<_>>(),
+            [
+                MixerEvent::Ended {
+                    id: 1,
+                    played_frames: frames as u64,
+                    completed: true
+                },
+                MixerEvent::Idle,
+            ],
+            "the old track plays to its end"
+        );
     }
 }

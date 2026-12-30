@@ -82,6 +82,12 @@ describe("parseLrc", () => {
     ]);
   });
 
+  it("keeps every letter of word-timed lines", () => {
+    const line = parseLrc("[00:10.00]<00:10.00>Yes <00:10.50>sister <00:11.00>kiss  ")!.lines[0]!;
+    expect(line.text).toBe("Yes sister kiss");
+    expect(line.words!.map((w) => w.text)).toEqual(["Yes ", "sister ", "kiss"]);
+  });
+
   it("starts text in front of the first word marker at the line stamp", () => {
     const line = parseLrc("[00:05.00]Oh <00:05.50>yeah")!.lines[0]!;
     expect(line.text).toBe("Oh yeah");

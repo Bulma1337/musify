@@ -2,7 +2,8 @@
 //! old→new crossfade for structural changes (different filter count or kinds).
 
 use crate::dsp::biquad::{FilterSpec, StereoState};
-use crate::dsp::smooth::{CHUNK, Fade, Ramp, SmoothFilter};
+use crate::dsp::db_to_gain;
+use crate::dsp::smooth::{CHUNK, Fade, Ramp, SmoothFilter, chunk_frac};
 
 #[derive(Clone, Debug)]
 struct EqFilter {
@@ -14,12 +15,16 @@ struct EqFilter {
 #[derive(Clone, Debug)]
 pub struct Bank {
     filters: Vec<EqFilter>,
-    preamp: Ramp,
+    /// Preamp in dB: it glides like the filter gains, so the headroom keeps pace with the boost
+    /// (a linear-gain ramp lags behind and lets the output exceed full scale mid-glide).
+    preamp_db: Ramp,
+    /// Linear preamp gain at the start and the end of the current chunk.
+    gain: [f64; 2],
 }
 
 impl Bank {
     /// A bank already settled at its targets, with cleared state.
-    pub fn new(specs: &[FilterSpec], preamp_gain: f64, sample_rate: f64) -> Self {
+    pub fn new(specs: &[FilterSpec], preamp_db: f64, sample_rate: f64) -> Self {
         Self {
             filters: specs
                 .iter()
@@ -28,7 +33,8 @@ impl Bank {
                     state: StereoState::default(),
                 })
                 .collect(),
-            preamp: Ramp::new(preamp_gain),
+            preamp_db: Ramp::new(preamp_db),
+            gain: [db_to_gain(preamp_db); 2],
         }
     }
 
@@ -41,16 +47,17 @@ impl Bank {
                 .all(|(f, s)| f.filter.spec().same_shape(s))
     }
 
-    pub fn set_targets(&mut self, specs: &[FilterSpec], preamp_gain: f64) {
+    pub fn set_targets(&mut self, specs: &[FilterSpec], preamp_db: f64) {
         debug_assert!(self.same_structure(specs));
         for (f, s) in self.filters.iter_mut().zip(specs) {
             f.filter.set_target(*s);
         }
-        self.preamp.set_target(preamp_gain);
+        self.preamp_db.set_target(preamp_db);
     }
 
     fn begin_chunk(&mut self, alpha_param: f64, alpha_gain: f64) {
-        self.preamp.advance(alpha_gain);
+        self.preamp_db.advance(alpha_gain);
+        self.gain = [self.gain[1], db_to_gain(self.preamp_db.value())];
         for f in &mut self.filters {
             f.filter.update(alpha_param);
             f.state.sanitize();
@@ -59,17 +66,17 @@ impl Bank {
 
     /// Settled, unity preamp, no filters.
     pub fn is_identity(&self) -> bool {
-        self.filters.is_empty() && self.preamp.is_static_at(1.0)
+        self.filters.is_empty() && self.preamp_db.is_static_at(0.0)
     }
 
     fn process(&mut self, block: &mut [f64], off: usize) {
-        if !self.preamp.is_static_at(1.0) {
-            if self.preamp.is_static() {
-                let g = self.preamp.value();
-                block.iter_mut().for_each(|s| *s *= g);
+        if !self.preamp_db.is_static_at(0.0) {
+            let [g0, g1] = self.gain;
+            if g0 == g1 {
+                block.iter_mut().for_each(|s| *s *= g0);
             } else {
                 for (i, fr) in block.as_chunks_mut::<2>().0.iter_mut().enumerate() {
-                    let g = self.preamp.at(off + i);
+                    let g = g0 + (g1 - g0) * chunk_frac(off + i);
                     fr[0] *= g;
                     fr[1] *= g;
                 }
@@ -81,7 +88,8 @@ impl Bank {
     }
 
     fn reset(&mut self) {
-        self.preamp.snap();
+        self.preamp_db.snap();
+        self.gain = [db_to_gain(self.preamp_db.value()); 2];
         for f in &mut self.filters {
             f.filter.snap();
             f.state.reset();
@@ -109,7 +117,7 @@ impl EqStage {
     pub fn new(sample_rate: f64, fade_chunks: u32) -> Self {
         Self {
             fs: sample_rate,
-            active: Bank::new(&[], 1.0, sample_rate),
+            active: Bank::new(&[], 0.0, sample_rate),
             old: None,
             pending: None,
             retired: Vec::with_capacity(RETIRED_CAPACITY),
@@ -119,7 +127,7 @@ impl EqStage {
     }
 
     /// New targets (non-real-time: may allocate and drop).
-    pub fn set_target(&mut self, specs: &[FilterSpec], preamp_gain: f64) {
+    pub fn set_target(&mut self, specs: &[FilterSpec], preamp_db: f64) {
         self.retired.clear();
         self.retired.reserve(RETIRED_CAPACITY);
         let fading = self.old.is_some();
@@ -128,10 +136,10 @@ impl EqStage {
             None => &mut self.active,
         };
         if latest.same_structure(specs) {
-            latest.set_targets(specs, preamp_gain);
+            latest.set_targets(specs, preamp_db);
             return;
         }
-        let bank = Bank::new(specs, preamp_gain, self.fs);
+        let bank = Bank::new(specs, preamp_db, self.fs);
         if fading {
             self.pending = Some(bank);
         } else {

@@ -126,12 +126,13 @@ function ownCoverSignature(track: Track): () => Promise<Signature | null> {
   };
 }
 
-async function presenceOf(s: PlayerState): Promise<PresenceInput | null> {
-  const track = s.current?.track;
+async function presenceOf(track: Track | undefined): Promise<PresenceInput | null> {
   if (!track) return null;
   const coverUrl = useSettings.getState().discordCovers
     ? await publicCoverUrl(track, { ownSignature: ownCoverSignature(track) })
     : null;
+  // Read after the lookup, which can take seconds: Discord counts on from this position.
+  const s = usePlayer.getState();
   return {
     title: track.title,
     artists: track.artistLine,
@@ -158,7 +159,7 @@ export function startDiscordPresence(): () => void {
       void send(null);
       return;
     }
-    void presenceOf(s).then((presence) => {
+    void presenceOf(s.current?.track).then((presence) => {
       // A newer state arrived while the cover was looked up.
       if (mine === version) void send(presence);
     });

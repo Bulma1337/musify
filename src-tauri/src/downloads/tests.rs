@@ -32,6 +32,10 @@ struct Behavior {
     /// Fixed status for these paths.
     status: HashMap<String, u16>,
     content_type: &'static str,
+    /// The first request is answered only once this is set.
+    hold_first: Option<Arc<AtomicBool>>,
+    /// Send the body chunked, without announcing its length (as a transcode).
+    chunked: bool,
 }
 
 impl Default for Behavior {
@@ -43,6 +47,8 @@ impl Default for Behavior {
             cut_first_after: None,
             status: HashMap::new(),
             content_type: "audio/flac",
+            hold_first: None,
+            chunked: false,
         }
     }
 }
@@ -184,6 +190,13 @@ fn respond(
     serial: usize,
 ) {
     let behavior = state.behavior.lock().unwrap().clone();
+    if serial == 0
+        && let Some(release) = &behavior.hold_first
+    {
+        while !release.load(Ordering::SeqCst) {
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
     let simple = |stream: &mut TcpStream, code: u16, text: &str| {
         let _ = write!(
             stream,
@@ -200,6 +213,23 @@ fn respond(
         return simple(stream, 404, "Not Found");
     };
     let total = data.len();
+    if behavior.chunked {
+        // A cut response ends before the closing chunk.
+        let cut = behavior.cut_first_after.filter(|_| serial == 0);
+        let body = &data[..cut.unwrap_or(total).min(total)];
+        let _ = write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Type: {}\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n{:x}\r\n",
+            behavior.content_type,
+            body.len()
+        );
+        let _ = stream.write_all(body);
+        let _ = stream.write_all(b"\r\n");
+        if cut.is_none() {
+            let _ = stream.write_all(b"0\r\n\r\n");
+        }
+        return;
+    }
     let start = range
         .and_then(|r| r.strip_prefix("bytes="))
         .and_then(|r| r.strip_suffix('-'))
@@ -1153,6 +1183,257 @@ fn moving_the_folder_updates_paths_and_refuses_while_busy() {
         .unwrap();
     assert_eq!(stored.as_deref(), Some(target.to_string_lossy().as_ref()));
     assert!(!Path::new(&f.dir.join("Home")).exists());
+}
+
+#[test]
+fn moving_the_folder_leaves_the_users_files_alone() {
+    let f = fixture();
+    f.server.put("/t1", data(3_000, 21));
+    f.server.put("/cover", vec![0x89, b'P', b'N', b'G', 1]);
+    let mut job = f.job("t1", "/t1", "A", "Song", 1);
+    job.cover = Some(CoverJob {
+        cover_ref: "al1".into(),
+        source: source(&f.server, "/cover"),
+    });
+    f.manager.enqueue(vec![job]).unwrap();
+    f.wait_state("t1", "done");
+    f.wait_idle();
+    let audio = f.dir.join(f.row("t1").unwrap().path.unwrap());
+    assert!(super::write_lyrics(&f.manager, &audio.to_string_lossy(), "la").unwrap());
+    // The downloads folder is also where the user keeps their own things.
+    std::fs::write(f.dir.join("holiday.jpg"), "x").unwrap();
+    std::fs::create_dir_all(f.dir.join("Other")).unwrap();
+    std::fs::write(f.dir.join("Other/song.mp3"), "x").unwrap();
+    std::fs::create_dir_all(f.dir.join("Empty")).unwrap();
+
+    let target = f.dir.parent().unwrap().join("moved");
+    f.manager.move_folder(&target, &mut |_| {}).unwrap();
+
+    let mut moved: Vec<String> = files_below(&target).into_iter().collect();
+    moved.sort();
+    assert_eq!(
+        moved,
+        vec![
+            "Home/Aurora Lane/A/01 Song.flac",
+            "Home/Aurora Lane/A/01 Song.lrc",
+            "Home/Aurora Lane/A/cover.png",
+        ]
+    );
+    assert_eq!(f.files(), vec!["Other/song.mp3", "holiday.jpg"]);
+    assert!(f.dir.join("Empty").is_dir());
+}
+
+#[test]
+fn a_folder_move_interrupted_by_a_quit_is_finished_at_the_next_start() {
+    let root = tempfile::tempdir().unwrap();
+    let (old, new) = (root.path().join("old"), root.path().join("new"));
+    let db = Arc::new(Db::open_in_memory().unwrap());
+    let bytes = data(3_000, 22);
+    db.with(|c| {
+        for (id, path) in [("t1", "Home/1.flac"), ("t2", "Home/2.flac")] {
+            let key = TrackKey::new("s", id);
+            store::upsert_queued(
+                c,
+                &store::QueuedTrack {
+                    key: &key,
+                    quality: "original",
+                    container: None,
+                    track_json: "{}",
+                    individual: true,
+                },
+            )?;
+            store::mark_done(c, &key, path, 3_000, "flac")?;
+        }
+        let record = serde_json::json!({
+            "to": new.to_string_lossy(),
+            "files": ["Home/1.flac", "Home/2.flac"],
+        });
+        store::set_setting(c, store::SETTING_MOVE, &record.to_string())
+    })
+    .unwrap();
+    // The first file made it over, the second was being copied.
+    std::fs::create_dir_all(old.join("Home")).unwrap();
+    std::fs::create_dir_all(new.join("Home")).unwrap();
+    std::fs::write(new.join("Home/1.flac"), &bytes).unwrap();
+    std::fs::write(old.join("Home/2.flac"), &bytes).unwrap();
+    std::fs::write(new.join("Home/2.flac.moving"), &bytes[..100]).unwrap();
+
+    let manager = Manager::new(Arc::clone(&db), old.clone(), fast_retry());
+    // Anything that touches files waits for the move.
+    manager.enqueue(Vec::new()).unwrap();
+
+    assert_eq!(manager.dir(), new);
+    assert_eq!(
+        files_below(&new),
+        std::collections::HashSet::from(["Home/1.flac".to_string(), "Home/2.flac".to_string()])
+    );
+    assert_eq!(std::fs::read(new.join("Home/2.flac")).unwrap(), bytes);
+    assert!(files_below(&old).is_empty());
+    let (dir, pending) = db
+        .with(|c| {
+            Ok((
+                store::get_setting(c, store::SETTING_DIR)?,
+                store::get_setting(c, store::SETTING_MOVE)?,
+            ))
+        })
+        .unwrap();
+    assert_eq!(dir.as_deref(), Some(new.to_string_lossy().as_ref()));
+    assert_eq!(pending, None);
+}
+
+#[test]
+fn saved_lyrics_go_with_their_track_and_the_users_stay() {
+    let f = fixture();
+    f.server.put("/t1", data(2_000, 23));
+    f.server.put("/t2", data(2_000, 24));
+    f.manager
+        .enqueue(vec![
+            f.job("t1", "/t1", "A", "Song", 1),
+            f.job("t2", "/t2", "B", "Other", 1),
+        ])
+        .unwrap();
+    f.wait_state("t1", "done");
+    f.wait_state("t2", "done");
+    let audio = |id: &str| {
+        let path = f.dir.join(f.row(id).unwrap().path.unwrap());
+        path.to_string_lossy().into_owned()
+    };
+    assert!(super::write_lyrics(&f.manager, &audio("t1"), "la").unwrap());
+    // The user's own file next to the second track.
+    std::fs::write(f.dir.join("Home/Aurora Lane/B/01 Other.lrc"), "mine").unwrap();
+    assert!(!super::write_lyrics(&f.manager, &audio("t2"), "la").unwrap());
+
+    f.manager
+        .remove_tracks(&[TrackKey::new("s", "t1"), TrackKey::new("s", "t2")])
+        .unwrap();
+    assert!(!f.dir.join("Home/Aurora Lane/A").exists());
+    assert_eq!(f.files(), vec!["Home/Aurora Lane/B/01 Other.lrc"]);
+}
+
+#[test]
+fn a_cover_the_user_put_there_is_never_taken_for_a_saved_one() {
+    let f = fixture();
+    f.server.put("/t1", data(2_000, 31));
+    let own = f.dir.join("Home/Aurora Lane/A/cover.jpg");
+    std::fs::create_dir_all(own.parent().unwrap()).unwrap();
+    std::fs::write(&own, "mine").unwrap();
+    let mut job = f.job("t1", "/t1", "A", "Song", 1);
+    job.cover = Some(CoverJob {
+        cover_ref: "al1".into(),
+        source: source(&f.server, "/cover"),
+    });
+    f.manager.enqueue(vec![job]).unwrap();
+    f.wait_state("t1", "done");
+    f.wait_idle();
+
+    f.manager
+        .remove_tracks(&[TrackKey::new("s", "t1")])
+        .unwrap();
+    assert_eq!(f.files(), vec!["Home/Aurora Lane/A/cover.jpg"]);
+}
+
+#[test]
+fn a_track_called_cover_is_not_pruned_as_one() {
+    let f = fixture();
+    f.server.put("/t1", data(2_000, 25));
+    f.server.put("/t2", data(2_000, 26));
+    let mut unnumbered = f.job("t1", "/t1", "A", "cover", 1);
+    unnumbered.layout.track_number = None;
+    f.manager
+        .enqueue(vec![unnumbered, f.job("t2", "/t2", "A", "Song", 2)])
+        .unwrap();
+    f.wait_state("t1", "done");
+    f.wait_state("t2", "done");
+
+    f.manager
+        .remove_tracks(&[TrackKey::new("s", "t2")])
+        .unwrap();
+    assert_eq!(f.files(), vec!["Home/Aurora Lane/A/cover.flac"]);
+}
+
+#[test]
+fn a_cancelled_request_leaves_the_new_download_of_the_track_alone() {
+    let f = fixture();
+    let release = Arc::new(AtomicBool::new(false));
+    let bytes = data(600_000, 27);
+    f.server.put("/t1", bytes.clone());
+    f.server.behave(|b| {
+        b.hold_first = Some(Arc::clone(&release));
+        b.chunk_delay = Duration::from_millis(20);
+    });
+    let job = || f.job("t1", "/t1", "A", "Song", 1);
+    f.manager.enqueue(vec![job()]).unwrap();
+    assert!(wait(Duration::from_secs(10), || !f
+        .server
+        .requests_for("/t1")
+        .is_empty()));
+    f.manager
+        .remove_tracks(&[TrackKey::new("s", "t1")])
+        .unwrap();
+    f.manager.enqueue(vec![job()]).unwrap();
+    assert!(wait(Duration::from_secs(10), || f
+        .part_path("t1")
+        .metadata()
+        .is_ok_and(|m| m.len() > 0)));
+
+    // The first request is answered only now, while the second download is running.
+    release.store(true, Ordering::SeqCst);
+    f.wait_state("t1", "done");
+    let path = f.dir.join(f.row("t1").unwrap().path.unwrap());
+    assert_eq!(std::fs::read(path).unwrap(), bytes);
+}
+
+#[test]
+fn transfer_of_unknown_length_is_complete_only_with_the_closing_chunk() {
+    let server = TestServer::start();
+    server.behave(|b| {
+        b.chunked = true;
+        b.cut_first_after = Some(30_000);
+    });
+    let bytes = data(100_000, 28);
+    server.put("/a", bytes.clone());
+    let dir = tempfile::tempdir().unwrap();
+    let part = dir.path().join("a.part");
+    let fetch = || {
+        transfer::fetch_to_part(
+            &client(),
+            &source(&server, "/a"),
+            &part,
+            &AtomicBool::new(false),
+            &mut |_, _| {},
+        )
+    };
+
+    let err = fetch().unwrap_err();
+    assert!(err.retryable(), "{err:?}");
+    assert_eq!(fetch().unwrap().bytes, 100_000);
+    assert_eq!(std::fs::read(&part).unwrap(), bytes);
+}
+
+#[test]
+fn transfer_does_not_resume_onto_a_file_that_changed_on_the_server() {
+    let server = TestServer::start();
+    server.behave(|b| b.cut_first_after = Some(30_000));
+    server.put("/a", data(100_000, 29));
+    let dir = tempfile::tempdir().unwrap();
+    let part = dir.path().join("a.part");
+    let fetch = || {
+        transfer::fetch_to_part(
+            &client(),
+            &source(&server, "/a"),
+            &part,
+            &AtomicBool::new(false),
+            &mut |_, _| {},
+        )
+    };
+
+    assert!(fetch().is_err());
+    let replaced = data(90_000, 30);
+    server.put("/a", replaced.clone());
+    assert_eq!(fetch().unwrap_err(), TransferError::Incomplete);
+    assert!(!part.exists());
+    assert_eq!(fetch().unwrap().bytes, 90_000);
+    assert_eq!(std::fs::read(&part).unwrap(), replaced);
 }
 
 /// Navidrome answers a download of a track that is gone with 200 and this JSON.

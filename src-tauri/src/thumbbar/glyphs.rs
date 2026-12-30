@@ -70,7 +70,10 @@ fn layers(glyph: Glyph) -> &'static [(&'static str, Paint)] {
         // The player bar draws play and pause filled without a stroke, the skip buttons with one.
         Glyph::Play => &[(PLAY, Paint::Fill)],
         Glyph::Pause => &[(PAUSE, Paint::Fill)],
-        Glyph::SkipBack => &[(SKIP_BACK, Paint::FillStroke), (SKIP_BACK_BAR, Paint::Stroke)],
+        Glyph::SkipBack => &[
+            (SKIP_BACK, Paint::FillStroke),
+            (SKIP_BACK_BAR, Paint::Stroke),
+        ],
         Glyph::SkipForward => &[
             (SKIP_FORWARD, Paint::FillStroke),
             (SKIP_FORWARD_BAR, Paint::Stroke),
@@ -128,10 +131,16 @@ fn fill_distance(lines: &[Polyline], p: Point) -> f64 {
     let crossings = lines
         .iter()
         .flat_map(|line| line.edges(true))
-        .filter(|&(a, b)| (a.1 > p.1) != (b.1 > p.1) && p.0 < a.0 + (b.0 - a.0) * (p.1 - a.1) / (b.1 - a.1))
+        .filter(|&(a, b)| {
+            (a.1 > p.1) != (b.1 > p.1) && p.0 < a.0 + (b.0 - a.0) * (p.1 - a.1) / (b.1 - a.1)
+        })
         .count();
     let distance = outline_distance(lines, p, true);
-    if crossings % 2 == 1 { -distance } else { distance }
+    if crossings % 2 == 1 {
+        -distance
+    } else {
+        distance
+    }
 }
 
 fn segment_distance(p: Point, a: Point, b: Point) -> f64 {
@@ -382,7 +391,10 @@ impl Tokens<'_> {
                 break;
             }
         }
-        std::str::from_utf8(&self.s[start..self.i]).ok()?.parse().ok()
+        std::str::from_utf8(&self.s[start..self.i])
+            .ok()?
+            .parse()
+            .ok()
     }
 
     /// An arc flag: a single `0` or `1`, possibly without a separator after it.
@@ -419,7 +431,10 @@ mod tests {
         let lines = parse_path("M1 2h3v4H1z");
         assert_eq!(lines.len(), 1);
         assert!(lines[0].closed);
-        assert_eq!(lines[0].points, vec![(1.0, 2.0), (4.0, 2.0), (4.0, 6.0), (1.0, 6.0)]);
+        assert_eq!(
+            lines[0].points,
+            vec![(1.0, 2.0), (4.0, 2.0), (4.0, 6.0), (1.0, 6.0)]
+        );
     }
 
     #[test]
@@ -465,8 +480,14 @@ mod tests {
             assert_eq!(lines.len(), 1);
             assert!(lines[0].closed);
         }
-        assert_eq!(parse_path(SKIP_BACK_BAR)[0].points, vec![(3.0, 20.0), (3.0, 4.0)]);
-        assert_eq!(parse_path(SKIP_FORWARD_BAR)[0].points, vec![(21.0, 4.0), (21.0, 20.0)]);
+        assert_eq!(
+            parse_path(SKIP_BACK_BAR)[0].points,
+            vec![(3.0, 20.0), (3.0, 4.0)]
+        );
+        assert_eq!(
+            parse_path(SKIP_FORWARD_BAR)[0].points,
+            vec![(21.0, 4.0), (21.0, 20.0)]
+        );
     }
 
     #[test]
@@ -476,12 +497,24 @@ mod tests {
                 let rgba = render(glyph, size, LIGHT_GLYPH);
                 assert_eq!(rgba.len(), (size * size * 4) as usize);
                 assert_eq!(alpha(&rgba, size, 0, 0), 0, "{glyph:?} at {size}");
-                assert_eq!(alpha(&rgba, size, size - 1, size - 1), 0, "{glyph:?} at {size}");
+                assert_eq!(
+                    alpha(&rgba, size, size - 1, size - 1),
+                    0,
+                    "{glyph:?} at {size}"
+                );
                 // Even the thin heart outline covers a good part of the icon.
                 let pixels = rgba.as_chunks::<4>().0;
                 let coverage: f64 = pixels.iter().map(|p| p[3] as f64 / 255.0).sum();
-                assert!(coverage > (size * size) as f64 / 20.0, "{glyph:?} at {size}");
-                assert!(pixels.iter().filter(|p| p[3] > 0).all(|p| p[..3] == LIGHT_GLYPH));
+                assert!(
+                    coverage > (size * size) as f64 / 20.0,
+                    "{glyph:?} at {size}"
+                );
+                assert!(
+                    pixels
+                        .iter()
+                        .filter(|p| p[3] > 0)
+                        .all(|p| p[..3] == LIGHT_GLYPH)
+                );
             }
         }
     }
@@ -511,8 +544,14 @@ mod tests {
         let forward = render(Glyph::SkipForward, size, DARK_GLYPH);
         for y in 0..size {
             for x in 0..size {
-                let (a, b) = (alpha(&forward, size, x, y), alpha(&back, size, size - 1 - x, y));
-                assert!(a.abs_diff(b) <= 1, "skip-forward mirrors skip-back at {x},{y}");
+                let (a, b) = (
+                    alpha(&forward, size, x, y),
+                    alpha(&back, size, size - 1 - x, y),
+                );
+                assert!(
+                    a.abs_diff(b) <= 1,
+                    "skip-forward mirrors skip-back at {x},{y}"
+                );
             }
         }
     }

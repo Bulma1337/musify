@@ -1,10 +1,15 @@
 import { OfflineProvider } from "@/features/downloads/offlineProvider";
 import { useDownloads } from "@/features/downloads/store";
-import { createFakeProvider, fakeServer } from "@/test/fakeProvider";
-import { ProviderError, type MusicProvider } from "./provider";
+import { usePlayer } from "@/player/store";
+import { createFakeProvider, fakeServer, fakeTracks } from "@/test/fakeProvider";
+import { httpStatusError } from "./http";
+import { ProviderError, type MusicProvider, type ServerConfig } from "./provider";
 import { factoryFor } from "./registry";
+import { saveSecret } from "./secrets";
 import { useSession } from "./session";
 
+const engine = vi.hoisted(() => ({ send: vi.fn() }));
+vi.mock("@/player/engine", () => ({ audioEngine: () => engine }));
 vi.mock("./registry", () => ({ factoryFor: vi.fn() }));
 vi.mock("./secrets", () => ({
   loadSecret: vi.fn(async () => "secret"),
@@ -77,6 +82,29 @@ describe("session connection", () => {
     expect(useSession.getState().offline).toBe(true);
   });
 
+  it.each([502, 503])("starts in offline mode behind a proxy answering %i", async (status) => {
+    connectOutcomes(httpStatusError(status, "https://music.test/rest/ping"));
+    await useSession.getState().init();
+    expect(useSession.getState()).toMatchObject({ status: "ready", offline: true });
+  });
+
+  it("stays offline and retries until the server refuses the credentials", async () => {
+    const connect = connectOutcomes(
+      networkError(),
+      httpStatusError(503, "https://music.test/rest/ping"),
+      new ProviderError("invalidResponse", "captive portal"),
+      createFakeProvider(),
+    );
+    await useSession.getState().init();
+    await useSession.getState().retryNow();
+    expect(useSession.getState()).toMatchObject({ offline: true, reconnecting: false });
+    await useSession.getState().retryNow();
+    expect(useSession.getState()).toMatchObject({ status: "ready", offline: true, reconnecting: false });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(connect).toHaveBeenCalledTimes(4);
+    expect(useSession.getState().offline).toBe(false);
+  });
+
   it("does not go offline for a refused login", async () => {
     connectOutcomes(new ProviderError("auth", "nope"));
     await useSession.getState().init();
@@ -123,6 +151,65 @@ describe("session connection", () => {
     await useSession.getState().retryNow();
     expect(useSession.getState()).toMatchObject({ status: "error", offline: false, provider: null });
     expect(useSession.getState().error?.kind).toBe("auth");
+  });
+});
+
+describe("saved servers", () => {
+  const login = (changes: Partial<ServerConfig>) => ({
+    server: { ...fakeServer, id: "fresh", addedAt: "2027-01-01T00:00:00Z", ...changes },
+    secret: "new-secret",
+  });
+  const ids = () => useSession.getState().servers.map((s) => s.id);
+
+  beforeEach(() => {
+    usePlayer.getState().resetQueue();
+    engine.send.mockClear();
+  });
+
+  async function signedInAndPlaying() {
+    connectOutcomes(createFakeProvider());
+    await useSession.getState().init();
+    usePlayer.getState().playTracks(fakeTracks, 0, { type: "queue", name: "Queue" });
+  }
+
+  it("keeps the id, and with it the local data, when signing in again", async () => {
+    await signedInAndPlaying();
+    await useSession.getState().addServer(login({ username: "Tester", url: "http://TEST.local/" }));
+    expect(ids()).toEqual(["srv1"]);
+    expect(useSession.getState().servers[0]!.addedAt).toBe(fakeServer.addedAt);
+    expect(saveSecret).toHaveBeenLastCalledWith("srv1", "new-secret");
+    expect(usePlayer.getState().current).not.toBeNull();
+  });
+
+  it("empties the queue and stops the engine for another account or server", async () => {
+    await signedInAndPlaying();
+    await useSession.getState().addServer(login({ username: "someone-else" }));
+    expect(ids()).toEqual(["srv1", "fresh"]);
+    expect(usePlayer.getState()).toMatchObject({ current: null, contextItems: [], manualQueue: [] });
+    expect(engine.send).toHaveBeenCalledWith({ type: "stop" });
+  });
+
+  it("never shows the pages without a server while signing out", async () => {
+    connectOutcomes(createFakeProvider());
+    await useSession.getState().init();
+    const broken = vi.fn();
+    const off = useSession.subscribe((s) => s.status === "ready" && !s.provider && broken());
+    await useSession.getState().removeServer("srv1");
+    off();
+    expect(broken).not.toHaveBeenCalled();
+    expect(useSession.getState().status).toBe("signedOut");
+  });
+
+  it("matches an API key only to the entry whose key was refused", async () => {
+    const keyed = { username: "", authMode: "apiKey" as const };
+    connectOutcomes(createFakeProvider());
+    await useSession.getState().addServer(login({ ...keyed, id: "key1" }));
+    await useSession.getState().addServer(login({ ...keyed, id: "key2" }));
+    expect(ids()).toEqual(["key1", "key2"]);
+
+    useSession.setState({ status: "error", error: new ProviderError("auth", "revoked") });
+    await useSession.getState().addServer(login({ ...keyed, id: "key3" }));
+    expect(ids()).toEqual(["key1", "key2"]);
   });
 });
 
