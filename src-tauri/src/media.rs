@@ -6,7 +6,7 @@
 //! over a channel. Covers are downloaded on threads of their own, so a slow server never delays a
 //! command. Button presses are emitted to the frontend as `media-control` events.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender};
@@ -105,8 +105,18 @@ fn fetch_cover(url: &str, insecure: bool) -> Option<Vec<u8>> {
 fn store_cover(app: &tauri::AppHandle, image: &[u8]) -> Option<String> {
     let path = cover_path(app)?;
     std::fs::write(&path, image).ok()?;
-    let path = path.to_string_lossy().replace('\\', "/");
-    Some(format!("file:///{}", path.trim_start_matches('/')))
+    Some(file_url(&path))
+}
+
+/// `souvlaki` only cuts off `file://`, and Windows wants a plain path with backslashes after that:
+/// it refuses what is left of a proper `file:///C:/…`.
+fn file_url(path: &Path) -> String {
+    let path = path.to_string_lossy();
+    if cfg!(windows) {
+        format!("file://{}", path.replace('/', "\\"))
+    } else {
+        format!("file://{path}")
+    }
 }
 
 /// Downloads the cover of the `track`th track in the background and sends it back.
@@ -321,6 +331,13 @@ pub fn media_clear(state: tauri::State<'_, MediaState>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn the_cover_address_is_a_plain_windows_path() {
+        let url = file_url(Path::new(r"C:\Users\x/cache\media-cover.img"));
+        assert_eq!(url, r"file://C:\Users\x\cache\media-cover.img");
+    }
 
     #[derive(Default)]
     struct Fake(Vec<String>);
