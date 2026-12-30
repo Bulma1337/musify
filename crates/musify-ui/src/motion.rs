@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use gpui::prelude::*;
 use gpui::{
     Animation, AnimationExt as _, App, Div, ElementId, Entity, FocusHandle, MouseButton, Stateful,
-    Window, div,
+    Task, Window, div,
 };
 
 use crate::theme::{ThemeExt as _, u};
@@ -106,6 +106,25 @@ pub fn transition(
     cx: &mut App,
 ) -> f32 {
     transition_to(key, if on { 1. } else { 0. }, ms, window, cx)
+}
+
+/// Draws the current view again after `pause`, for things that move slowly: far cheaper than a frame
+/// of the screen each. Call it in every render while the movement goes on.
+pub fn redraw_in(key: impl Into<ElementId>, pause: Duration, window: &mut Window, cx: &mut App) {
+    let view = window.current_view();
+    let waiting = window.use_keyed_state(key, cx, |_, _| None::<Task<()>>);
+    if waiting.read(cx).is_some() {
+        return;
+    }
+    let state = waiting.downgrade();
+    let task = cx.spawn(async move |cx| {
+        cx.background_executor().timer(pause).await;
+        cx.update(|cx| {
+            let _ = state.update(cx, |state, _| state.take());
+            cx.notify(view);
+        });
+    });
+    waiting.update(cx, |waiting, _| *waiting = Some(task));
 }
 
 struct Pointer {

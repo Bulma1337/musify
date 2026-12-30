@@ -2,15 +2,16 @@
 
 use std::cell::Cell;
 use std::rc::Rc;
+use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, ElementId, FontWeight, Hsla, Pixels, Window, canvas, div, linear_color_stop,
-    linear_gradient, px, relative,
+    AnyElement, App, ElementId, FontFeatures, FontWeight, Hsla, Pixels, SharedString, TextRun,
+    Window, canvas, div, font, linear_color_stop, linear_gradient, px, relative,
 };
 
-use crate::theme::{u, upx};
+use crate::theme::{self, u, upx};
 
 /// The type scale. Every size sets its line height too, except [`TypeExt::font_px`].
 pub trait TypeExt: Styled + Sized {
@@ -80,15 +81,21 @@ pub trait TypeExt: Styled + Sized {
     }
     /// `tracking-wide`; only bold exists.
     fn wide(self) -> Self {
-        self.font_family("Figtree Wide")
+        self.font_family("Figtree Loose")
     }
     /// `tracking-wider`; only bold exists.
     fn wider(self) -> Self {
-        self.font_family("Figtree Wider")
+        self.font_family("Figtree Looser")
     }
     /// `tracking-[0.14em]`; only bold exists.
     fn widest(self) -> Self {
-        self.font_family("Figtree Widest")
+        self.font_family("Figtree Loosest")
+    }
+    /// `tabular-nums`: all digits equally wide.
+    fn tabular(self) -> Self {
+        static TABULAR: LazyLock<FontFeatures> =
+            LazyLock::new(|| FontFeatures(Arc::new(vec![("tnum".into(), 1)])));
+        self.font_features(TABULAR.clone())
     }
     /// Centers children on both axes.
     fn center(self) -> Self {
@@ -97,6 +104,25 @@ pub trait TypeExt: Styled + Sized {
 }
 
 impl<T: Styled> TypeExt for T {}
+
+/// Width of one line of this text in the regular weight, in design pixels.
+pub fn text_px(text: &str, font_size: f32, window: &Window) -> f32 {
+    if text.is_empty() {
+        return 0.;
+    }
+    let line: SharedString = text.replace(['\n', '\r'], " ").into();
+    let run = TextRun {
+        len: line.len(),
+        font: font(theme::FONT),
+        color: theme::text(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let size = upx(font_size, window);
+    let shaped = window.text_system().shape_line(line, size, &[run], None);
+    shaped.width / upx(1., window)
+}
 
 /// Design pixels per second while the text moves.
 const SPEED: f32 = 30.;

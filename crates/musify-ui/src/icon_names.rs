@@ -26,6 +26,7 @@ macro_rules! icons {
 }
 
 icons! {
+    ArrowDownShort => "arrow-down-short",
     ArrowDownUp => "arrow-down-up",
     ArrowRight => "arrow-right",
     AudioWaveform => "audio-waveform",

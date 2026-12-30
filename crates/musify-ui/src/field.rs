@@ -32,6 +32,7 @@ pub fn text_input(
 pub struct TextInput {
     state: Entity<InputState>,
     disabled: bool,
+    hint: Option<SharedString>,
 }
 
 impl TextInput {
@@ -39,6 +40,7 @@ impl TextInput {
         Self {
             state: state.clone(),
             disabled: false,
+            hint: None,
         }
     }
     pub fn disabled(mut self, disabled: bool) -> Self {
@@ -47,17 +49,43 @@ impl TextInput {
     }
 }
 
+impl TextInput {
+    /// Shown while nothing is typed, in the color of secondary text (the placeholder given to
+    /// [`text_input`] is darker).
+    pub fn hint(mut self, hint: impl Into<SharedString>) -> Self {
+        self.hint = Some(hint.into());
+        self
+    }
+}
+
 impl RenderOnce for TextInput {
-    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let style = window.text_style();
-        Input::new(&self.state)
+        let empty = self.state.read(cx).value().is_empty();
+        let input = Input::new(&self.state)
             .appearance(false)
             .bordered(false)
             .focus_bordered(false)
             .disabled(self.disabled)
             .p(px(0.))
             .w_full()
-            .text_size(style.font_size)
+            .text_size(style.font_size);
+        div()
+            .relative()
+            .w_full()
+            .children(self.hint.filter(|_| empty).map(|hint| {
+                div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .left_0()
+                    .right_0()
+                    .flex()
+                    .items_center()
+                    .text_color(theme::subdued())
+                    .child(div().min_w_0().truncate().child(hint))
+            }))
+            .child(input)
     }
 }
 

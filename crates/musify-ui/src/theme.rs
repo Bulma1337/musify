@@ -190,9 +190,9 @@ const FONTS: [&[u8]; 12] = [
     include_bytes!("../../../assets/fonts/FigtreeTight-Bold.ttf"),
     include_bytes!("../../../assets/fonts/FigtreeTight-ExtraBold.ttf"),
     include_bytes!("../../../assets/fonts/FigtreeTight-Black.ttf"),
-    include_bytes!("../../../assets/fonts/FigtreeWide-Bold.ttf"),
-    include_bytes!("../../../assets/fonts/FigtreeWider-Bold.ttf"),
-    include_bytes!("../../../assets/fonts/FigtreeWidest-Bold.ttf"),
+    include_bytes!("../../../assets/fonts/FigtreeLoose-Bold.ttf"),
+    include_bytes!("../../../assets/fonts/FigtreeLooser-Bold.ttf"),
+    include_bytes!("../../../assets/fonts/FigtreeLoosest-Bold.ttf"),
 ];
 
 pub const FONT: &str = "Figtree";

@@ -4,6 +4,7 @@
 #[cfg(feature = "shots")]
 mod gallery;
 mod library;
+mod media;
 mod pages;
 mod panel;
 mod player;

@@ -320,6 +320,19 @@ pub struct PlaylistDetail {
     pub tracks: Tracks,
 }
 
+/// Everything with a list of tracks can be shown as a table and played.
+macro_rules! track_holders {
+    ($($holder:ty),+) => {$(
+        impl AsRef<[Arc<Track>]> for $holder {
+            fn as_ref(&self) -> &[Arc<Track>] {
+                &self.tracks
+            }
+        }
+    )+};
+}
+
+track_holders!(AlbumDetail, PlaylistDetail, Starred, SearchResult);
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Genre {
     pub name: String,

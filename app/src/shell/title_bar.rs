@@ -8,7 +8,7 @@ use gpui::{
     App, ClickEvent, Context, Div, ElementId, Entity, Focusable as _, Hsla, Image, ImageFormat,
     Role, SharedString, Stateful, Window, WindowControlArea, div, img, rgb,
 };
-use musify_core::i18n::{language, t};
+use musify_core::i18n::t;
 use musify_ui::*;
 
 use crate::state::{self, AppState as _, Route};
@@ -19,13 +19,12 @@ pub struct TitleBar {
     search: Entity<InputState>,
     /// The search text of the page as of the last frame.
     shown: String,
-    language: &'static str,
 }
 
 impl TitleBar {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         state::follow(cx);
-        let search = text_input("", t("nav.searchPlaceholder"), window, cx);
+        let search = text_input("", "", window, cx);
         cx.subscribe_in(&search, window, |this, search, event, _, cx| {
             let on_search_page = matches!(cx.route(), Route::Search(_));
             let text = search.read(cx).value().to_string();
@@ -43,7 +42,6 @@ impl TitleBar {
         Self {
             search,
             shown: String::new(),
-            language: language(),
         }
     }
 
@@ -64,12 +62,6 @@ impl TitleBar {
                 self.search
                     .update(cx, |search, cx| search.set_value(text, window, cx));
             }
-        }
-        if self.language != language() {
-            self.language = language();
-            self.search.update(cx, |search, cx| {
-                search.set_placeholder(t("nav.searchPlaceholder"), window, cx);
-            });
         }
     }
 
@@ -132,7 +124,7 @@ impl TitleBar {
                     .flex_1()
                     .min_w_0()
                     .font_px(15.)
-                    .child(TextInput::new(&self.search)),
+                    .child(TextInput::new(&self.search).hint(t("nav.searchPlaceholder"))),
             )
             .when(!empty, |this| {
                 this.child(

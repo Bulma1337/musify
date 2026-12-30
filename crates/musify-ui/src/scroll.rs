@@ -49,6 +49,11 @@ impl Scroll {
         -(self.0.handle.offset().y / px(1.))
     }
 
+    /// Whether there is something to scroll: then the scrollbar takes [`SCROLLBAR`] of the width.
+    pub fn overflows(&self) -> bool {
+        self.0.overflows.get()
+    }
+
     /// The furthest [`Scroll::top`] can get.
     pub fn max(&self) -> f32 {
         self.0.handle.max_offset().y / px(1.)
@@ -113,7 +118,7 @@ impl Scroll {
         true
     }
 
-    fn wheel(&self, delta: ScrollDelta, window: &mut Window) -> bool {
+    fn wheel(&self, delta: ScrollDelta) -> bool {
         if self.max() < 1. {
             return false;
         }
@@ -121,7 +126,6 @@ impl Scroll {
             // Touchpads bring their own smoothness.
             ScrollDelta::Pixels(delta) => {
                 self.set_top((self.top() - delta.y / px(1.)).min(self.max()));
-                window.refresh();
             }
             ScrollDelta::Lines(delta) => {
                 let from = self.0.target.get().map_or(self.top(), |(target, _)| target);
@@ -132,7 +136,6 @@ impl Scroll {
                     .get()
                     .map_or_else(Instant::now, |(_, last)| last);
                 self.0.target.set(Some((target, started)));
-                window.refresh();
             }
         }
         true
@@ -210,14 +213,16 @@ impl RenderOnce for ScrollArea {
         let mut content = div().w_full().flex_none();
         content.style().refine(&self.style);
         let wheel = scroll.clone();
+        let view = window.current_view();
         let viewport = div()
             .id(self.id)
             .w_full()
             .overflow_hidden()
             .track_scroll(&scroll.0.handle)
-            .on_scroll(move |event, window, cx| {
+            .on_scroll(move |event, _, cx| {
                 // An area that cannot scroll leaves the wheel to the one around it.
-                if !event.modifiers.control && wheel.wheel(event.delta, window) {
+                if !event.modifiers.control && wheel.wheel(event.delta) {
+                    cx.notify(view);
                     cx.stop_propagation();
                 }
             })
@@ -261,7 +266,7 @@ impl RenderOnce for ScrollArea {
                         let inner = shape.inset(upx(3., window));
                         let radius = inner.size.width / 2.;
                         window.paint_quad(fill(inner, color).corner_radii(radius));
-                        window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, _| {
+                        window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
                             if phase != DispatchPhase::Bubble {
                                 return;
                             }
@@ -269,7 +274,7 @@ impl RenderOnce for ScrollArea {
                                 && thumb(window)
                                     .is_some_and(|shape| shape.contains(&event.position));
                             if paint.0.thumb_hovered.replace(hovered) != hovered {
-                                window.refresh();
+                                cx.notify(view);
                             }
                         });
                     },
@@ -279,7 +284,7 @@ impl RenderOnce for ScrollArea {
             )
             .when(overflows, |this| {
                 let scroll = scroll.clone();
-                this.child(drag.element(move |event, window, _| {
+                this.child(drag.element(move |event, window, cx| {
                     let bar = event.bounds.size.height / px(1.);
                     let min = upx(MIN_THUMB, window) / px(1.);
                     let Some((top, length)) = scroll.thumb(bar, min) else {
@@ -303,7 +308,7 @@ impl RenderOnce for ScrollArea {
                             let way = (bar - length).max(1.);
                             let share = ((y - grab) / way).clamp(0., 1.);
                             scroll.set_top(share * scroll.max());
-                            window.refresh();
+                            cx.notify(view);
                         }
                         DragPhase::End => scroll.0.grab.set(None),
                     }

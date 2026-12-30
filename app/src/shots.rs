@@ -469,6 +469,11 @@ async fn draw_pages(dir: &Path, names: &[String], cx: &mut AsyncApp) {
                 if shot.size != current {
                     window.resize(size(px(shot.size.0), px(shot.size.1)));
                 }
+                // By way of another page, so that nothing is left from an earlier picture of it.
+                cx.navigate(match route {
+                    Route::Home => Route::Settings,
+                    _ => Route::Home,
+                });
                 cx.navigate(route);
             })
             .ok();

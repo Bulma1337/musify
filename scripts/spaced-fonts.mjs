@@ -1,7 +1,10 @@
-// Makes "Figtree Tight", "Wide", "Wider" and "Widest" from the Figtree files in assets/fonts: the same
-// letters with other letter spacing (-0.025 em, 0.025 em, 0.05 em, 0.14 em; the first three are
-// Tailwind's tracking-tight, -wide and -wider). GPUI has no letter spacing of its own. Figtree has no
-// reserved font name (OFL).
+// Prepares the Figtree files in assets/fonts for GPUI. Figtree has no reserved font name (OFL).
+//
+// 1. GPUI has no letter spacing: "Figtree Tight", "Loose", "Looser" and "Loosest" are the same letters
+//    with -0.025 em, 0.025 em, 0.05 em and 0.14 em (the first three are Tailwind's tracking-tight,
+//    -wide and -wider; Windows takes "Wide" in a name for the width of the font).
+// 2. Browsers round the height of a line's letters to whole pixels, GPUI does not, so most text sat a
+//    pixel lower. Slightly other ascents and descents put it back; headings need less of it.
 //
 // Usage: node scripts/spaced-fonts.mjs
 import { readFileSync, writeFileSync } from "node:fs";
@@ -10,10 +13,16 @@ import { join, resolve } from "node:path";
 const dir = join(resolve(import.meta.dirname, ".."), "assets", "fonts");
 const VARIANTS = [
   { name: "Tight", spacing: -0.025, weights: ["Bold", "ExtraBold", "Black"] },
-  { name: "Wide", spacing: 0.025, weights: ["Bold"] },
-  { name: "Wider", spacing: 0.05, weights: ["Bold"] },
-  { name: "Widest", spacing: 0.14, weights: ["Bold"] },
+  { name: "Loose", spacing: 0.025, weights: ["Bold"] },
+  { name: "Looser", spacing: 0.05, weights: ["Bold"] },
+  { name: "Loosest", spacing: 0.14, weights: ["Bold"] },
 ];
+const WEIGHTS = ["Regular", "Medium", "SemiBold", "Bold", "ExtraBold", "Black"];
+/** Figtree's own, in thousandths of the font size, and how far the text moves up. */
+const ASCENT = 950;
+const DESCENT = 250;
+const RAISE = 32;
+const RAISE_HEADINGS = 10;
 
 const pad = (buffer) => Buffer.concat([buffer, Buffer.alloc((4 - (buffer.length % 4)) % 4)]);
 const checksum = (buffer) => {
@@ -44,6 +53,15 @@ function space(tables, em) {
   }
   // Tables that repeat the old widths.
   for (const name of ["hdmx", "LTSH", "VDMX", "DSIG"]) tables.delete(name);
+}
+
+function raise(tables, by) {
+  const upem = tables.get("head").readUInt16BE(18);
+  const [ascent, descent] = [ASCENT - by, -DESCENT - by].map((value) => Math.round((value * upem) / 1000));
+  tables.get("hhea").writeInt16BE(ascent, 4);
+  tables.get("hhea").writeInt16BE(descent, 6);
+  tables.get("OS/2").writeInt16BE(ascent, 68);
+  tables.get("OS/2").writeInt16BE(descent, 70);
 }
 
 /** Family names with the variant added, so Windows treats it as a family of its own. */
@@ -98,11 +116,18 @@ function writeFont(tables) {
   return font;
 }
 
+for (const weight of WEIGHTS) {
+  const file = join(dir, `Figtree-${weight}.ttf`);
+  const tables = readTables(readFileSync(file));
+  raise(tables, RAISE);
+  writeFileSync(file, writeFont(tables));
+}
 for (const { name, spacing, weights } of VARIANTS)
   for (const weight of weights) {
     const tables = readTables(readFileSync(join(dir, `Figtree-${weight}.ttf`)));
     space(tables, spacing);
     rename(tables, name);
+    raise(tables, name === "Tight" ? RAISE_HEADINGS : RAISE);
     const file = `Figtree${name}-${weight}.ttf`;
     writeFileSync(join(dir, file), writeFont(tables));
     console.log(`wrote ${file}`);

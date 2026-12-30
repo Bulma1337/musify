@@ -29,6 +29,8 @@ use title_bar::TitleBar;
 
 /// Narrower windows show the library as icons only and no side panel.
 const WIDE: f32 = 1024.;
+/// Space between the areas; the edge that changes their width lies in it.
+const GAP: f32 = 8.;
 const VOLUME_STEP: f64 = 0.1;
 
 pub struct Shell {
@@ -182,13 +184,11 @@ impl Shell {
     /// Title bar, panels and player bar.
     fn app(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let layout = cx.layout().clone();
-        let narrow = window.viewport_size().width < upx(WIDE, window);
-        let library_width = if layout.library_collapsed || narrow {
-            LIBRARY_COLLAPSED_WIDTH
-        } else {
-            layout.library_width
-        } as f32;
-        let right_width = layout.right_width as f32;
+        let Widths {
+            library: library_width,
+            right: right_width,
+            ..
+        } = widths(window, cx);
         let library_edge = self.resize_handle(
             "library-edge",
             library_width,
@@ -200,7 +200,7 @@ impl Shell {
         let right_edge = layout.right_panel.is_some().then(|| {
             self.resize_handle(
                 "panel-edge",
-                right_width,
+                layout.right_width as f32,
                 -1.,
                 Layout::set_right_width,
                 window,
@@ -230,7 +230,7 @@ impl Shell {
                     .child(self.main.clone().cached(full())),
             )
             .children(right_edge)
-            .when(layout.right_panel.is_some() && !narrow, |row| {
+            .when(right_width > 0., |row| {
                 row.child(
                     div()
                         .flex_none()
@@ -387,6 +387,42 @@ impl Render for Shell {
             .child(screen)
             .child(overlay::layer(cx))
     }
+}
+
+/// Widths of the three areas in design pixels; `right` is 0 without a side panel.
+struct Widths {
+    library: f32,
+    main: f32,
+    right: f32,
+}
+
+fn widths(window: &Window, cx: &App) -> Widths {
+    let layout = cx.layout();
+    let all = window.viewport_size().width / upx(1., window);
+    let narrow = all < WIDE;
+    let library = if layout.library_collapsed || narrow {
+        LIBRARY_COLLAPSED_WIDTH
+    } else {
+        layout.library_width
+    } as f32;
+    let open = layout.right_panel.is_some();
+    let right = if open && !narrow {
+        layout.right_width as f32
+    } else {
+        0.
+    };
+    let gaps = if open { 4. * GAP } else { 3. * GAP };
+    Widths {
+        library,
+        main: (all - gaps - library - right).max(0.),
+        right,
+    }
+}
+
+/// Width of the main view in design pixels. Known before anything is laid out, so pages can choose
+/// their columns and sizes by it.
+pub fn main_width(window: &Window, cx: &App) -> f32 {
+    widths(window, cx).main
 }
 
 /// A screen of its own, with nothing but the logo and the window buttons in the title bar.

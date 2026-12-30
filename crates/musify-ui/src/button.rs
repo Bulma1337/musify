@@ -194,6 +194,7 @@ pub struct IconButton {
     active: bool,
     disabled: bool,
     tooltip: bool,
+    content: Option<Box<dyn FnOnce(f32) -> AnyElement>>,
     extra: Option<AnyElement>,
     style: StyleRefinement,
     on_click: Option<ClickHandler>,
@@ -210,6 +211,7 @@ impl IconButton {
             active: false,
             disabled: false,
             tooltip: true,
+            content: None,
             extra: None,
             style: StyleRefinement::default(),
             on_click: None,
@@ -235,6 +237,11 @@ impl IconButton {
     }
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
+        self
+    }
+    /// Draws something else instead of the icon; it gets the scale of the moment.
+    pub fn content<E: IntoElement>(mut self, draw: impl FnOnce(f32) -> E + 'static) -> Self {
+        self.content = Some(Box::new(|scale| draw(scale).into_any_element()));
         self
     }
     /// Something drawn over the icon, for example the dot of a badge.
@@ -291,7 +298,10 @@ impl RenderOnce for IconButton {
             .when(!self.disabled, |this| this.cursor_pointer())
             .when(self.tooltip, |this| this.tip(self.label))
             .children(state.ring(999., cx))
-            .child(self.icon.scale(state.scale(1.05, 0.9)))
+            .child(match self.content {
+                Some(draw) => draw(state.scale(1.05, 0.9)),
+                None => self.icon.scale(state.scale(1.05, 0.9)).into_any_element(),
+            })
             .children(self.extra)
             .when_some(
                 self.on_click.filter(|_| !self.disabled),
