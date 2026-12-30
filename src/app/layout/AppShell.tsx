@@ -4,6 +4,7 @@ import { startMediaSession } from "@/player/mediaSession";
 import { startSystemIntegration } from "@/app/systemIntegration";
 import { startDiscordPresence } from "@/app/discordPresence";
 import { startCloseHandling } from "@/app/windowClose";
+import { startStorageMirror } from "@/lib/mirrorStorage";
 import { startLyricsSidecars } from "@/features/downloads/lyricsSidecar";
 import { resumeAtStartup, startQueueSync } from "@/player/resume";
 import { NARROW_WINDOW_QUERY, useMediaQuery } from "@/lib/useMediaQuery";
@@ -139,6 +140,7 @@ export function AppShell() {
   useEffect(() => startUpdateChecks(() => useSettings.getState().autoUpdate), []);
   useEffect(() => startMediaSession(), []);
   useEffect(() => startCloseHandling(), []);
+  useEffect(() => startStorageMirror(), []);
   useEffect(() => startSystemIntegration(), []);
   useEffect(() => startDiscordPresence(), []);
   useEffect(() => startLyricsSidecars(), []);
