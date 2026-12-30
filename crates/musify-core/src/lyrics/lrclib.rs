@@ -1,7 +1,8 @@
 //! Lyrics from LRCLIB, the public database asked when the server has no synced text.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use parking_lot::Mutex;
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -19,6 +20,55 @@ const CLIENT_HEADER: &str = concat!(
 const TIMEOUT: Duration = Duration::from_millis(8_000);
 /// Accepted difference between our track length and a search hit, in seconds.
 const DURATION_TOLERANCE_S: f64 = 3.0;
+
+/// Between two lookups nobody waits for.
+const PAUSE: Duration = Duration::from_secs(1);
+/// How long LRCLIB is left alone after it answered "too many requests".
+const QUIET: Duration = Duration::from_secs(60);
+
+static PACE: Mutex<Pace> = Mutex::new(Pace {
+    asked: None,
+    refused: None,
+});
+
+/// Keeps Musify from being a burden: LRCLIB is free and asks for no key.
+struct Pace {
+    asked: Option<Instant>,
+    /// The last "too many requests".
+    refused: Option<Instant>,
+}
+
+impl Pace {
+    fn quiet(&self, now: Instant) -> Duration {
+        self.refused.map_or(Duration::ZERO, |at| {
+            (at + QUIET).saturating_duration_since(now)
+        })
+    }
+
+    fn pause(&self, now: Instant) -> Duration {
+        let pause = self.asked.map_or(Duration::ZERO, |at| {
+            (at + PAUSE).saturating_duration_since(now)
+        });
+        pause.max(self.quiet(now))
+    }
+
+    fn note(&mut self, now: Instant, refused: bool) {
+        self.asked = Some(now);
+        if refused {
+            self.refused = Some(now);
+        }
+    }
+}
+
+/// How long a lookup in the background has to wait until it is its turn.
+pub fn background_pause() -> Duration {
+    PACE.lock().pause(Instant::now())
+}
+
+/// LRCLIB wants to be asked less.
+pub fn is_too_many(error: &ProviderError) -> bool {
+    error.kind == ErrorKind::Server && error.code == Some(429)
+}
 
 /// One record as returned by LRCLIB.
 #[derive(Debug, Default, Deserialize)]
@@ -128,7 +178,14 @@ fn unexpected() -> ProviderError {
 /// Looks lyrics up on LRCLIB: exact match via `/api/get`, then `/api/search` as fallback on 404.
 /// An error means that LRCLIB could not be asked, not that it has nothing.
 pub fn fetch_lrclib(track: &Track) -> Result<LrclibResult> {
-    fetch_with(track, &|url| http::json(url, request()))
+    if PACE.lock().quiet(Instant::now()) > Duration::ZERO {
+        let message = "LRCLIB wants to be asked later";
+        return Err(ProviderError::with_code(ErrorKind::Server, message, 429));
+    }
+    let result = fetch_with(track, &|url| http::json(url, request()));
+    let refused = result.as_ref().is_err_and(is_too_many);
+    PACE.lock().note(Instant::now(), refused);
+    result
 }
 
 fn fetch_with(track: &Track, get: &dyn Fn(&str) -> Result<Value>) -> Result<LrclibResult> {
@@ -197,6 +254,26 @@ mod tests {
 
     use super::*;
     use crate::model::{AlbumRef, ArtistRef};
+
+    #[test]
+    fn asks_once_a_second_and_leaves_it_alone_after_too_many() {
+        let second = Duration::from_secs(1);
+        let start = Instant::now();
+        let mut pace = Pace {
+            asked: None,
+            refused: None,
+        };
+        assert_eq!(pace.pause(start), Duration::ZERO);
+        pace.note(start, false);
+        assert_eq!(pace.pause(start), second);
+        assert_eq!(pace.quiet(start), Duration::ZERO);
+        assert_eq!(pace.pause(start + second), Duration::ZERO);
+
+        pace.note(start, true);
+        assert_eq!(pace.quiet(start + second), 59 * second);
+        assert_eq!(pace.pause(start + second), 59 * second);
+        assert_eq!(pace.pause(start + 60 * second), Duration::ZERO);
+    }
 
     fn track() -> Track {
         Track {

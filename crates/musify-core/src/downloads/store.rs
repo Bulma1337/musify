@@ -14,6 +14,8 @@ pub const STATE_FAILED: &str = "failed";
 pub const SETTING_DIR: &str = "downloads_dir";
 /// A folder move in progress; finished at the next start if a quit interrupted it.
 pub const SETTING_MOVE: &str = "downloads_move";
+/// Followed by the id of a server: until when lyrics were looked up for all its downloads (ms).
+const SETTING_LYRICS: &str = "lyrics_checked:";
 
 pub fn now_ms() -> i64 {
     std::time::SystemTime::now()
@@ -432,6 +434,24 @@ pub fn get_setting(conn: &Connection, key: &str) -> Result<Option<String>> {
         |r| r.get(0),
     )
     .optional()
+}
+
+/// Downloads of a server finished after this time whose lyrics may not have been looked up yet.
+pub fn lyrics_unchecked(conn: &Connection, server: &str, since: i64) -> Result<HashSet<String>> {
+    let checked = get_setting(conn, &format!("{SETTING_LYRICS}{server}"))?
+        .and_then(|at| at.parse().ok())
+        .unwrap_or(0);
+    conn.prepare("SELECT track_id FROM downloads WHERE server_id = ?1 AND completed_at > ?2")?
+        .query_map(params![server, since.max(checked)], |r| r.get(0))?
+        .collect()
+}
+
+pub fn set_lyrics_checked(conn: &Connection, server: &str, until: i64) -> Result<()> {
+    set_setting(
+        conn,
+        &format!("{SETTING_LYRICS}{server}"),
+        &until.to_string(),
+    )
 }
 
 pub fn set_setting(conn: &Connection, key: &str, value: &str) -> Result<()> {

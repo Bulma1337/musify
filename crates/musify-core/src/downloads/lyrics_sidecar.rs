@@ -2,10 +2,10 @@
 //! there offline, and remembers which `.lrc` files are Musify's: only those are deleted with their
 //! track. Finding and writing the file is `crate::lyrics::local`.
 //!
-//! One thread does this, a track after the other: downloading an album must not send a burst of
-//! lookups to the server and LRCLIB.
+//! One thread does this, a track after the other and with pauses: downloading an album must not send
+//! a burst of lookups to the server and LRCLIB.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
 use std::thread;
@@ -13,7 +13,8 @@ use std::thread;
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use parking_lot::Mutex;
 
-use crate::lyrics::local::save_sidecar;
+use crate::lyrics::local::{SidecarError, save_sidecar, sidecar_path};
+use crate::lyrics::lrclib;
 use crate::model::Track;
 use crate::provider::MusicProvider;
 
@@ -22,9 +23,12 @@ use super::paths;
 use super::store;
 use super::{Downloads, Shared};
 
-/// Lyrics missed because Musify was closed first are looked up again for downloads this young. For
-/// older ones nothing was found: asking at every start would only burden the servers.
+/// Lyrics missed because Musify was closed first are looked up again for downloads this young.
 const CATCH_UP_MS: i64 = 7 * 24 * 60 * 60 * 1000;
+/// A download may have finished this long before its lookup was asked for.
+const MARGIN_MS: i64 = 60 * 1000;
+/// Lookups of one track while LRCLIB says it has too much to do.
+const ATTEMPTS: usize = 3;
 
 #[derive(Clone)]
 struct Source {
@@ -67,10 +71,31 @@ pub(super) fn remember(manager: &Manager, audio: &Path, file: &Path) -> Result<(
     Ok(())
 }
 
-fn run(jobs: Receiver<Job>, shared: Weak<Shared>) {
-    for job in jobs {
+/// Looks up one track, when LRCLIB has time for it.
+fn look_up(job: &Job) -> Result<Option<PathBuf>, SidecarError> {
+    let mut attempt = 1;
+    loop {
+        if job.source.online && !sidecar_path(&job.audio).exists() {
+            thread::sleep(lrclib::background_pause());
+        }
         let provider = job.source.provider.as_ref();
         match save_sidecar(provider, &job.track, &job.audio, job.source.online) {
+            Err(SidecarError::Lookup(e)) if lrclib::is_too_many(&e) && attempt < ATTEMPTS => {
+                attempt += 1;
+            }
+            result => return result,
+        }
+    }
+}
+
+fn run(jobs: Receiver<Job>, shared: Weak<Shared>) {
+    // Servers with lookups since the queue was last empty, and whether all of them were answered.
+    let mut answered: HashMap<String, bool> = HashMap::new();
+    for job in &jobs {
+        let result = look_up(&job);
+        *answered.entry(job.track.server_id.clone()).or_insert(true) &=
+            job.source.online && result.is_ok();
+        match result {
             Ok(Some(file)) => {
                 let Some(shared) = shared.upgrade() else {
                     return;
@@ -81,6 +106,21 @@ fn run(jobs: Receiver<Job>, shared: Weak<Shared>) {
             }
             Ok(None) => {}
             Err(e) => log::info!("lyrics for a download not saved: {e}"),
+        }
+        let until = store::now_ms() - MARGIN_MS;
+        if jobs.is_empty() {
+            let Some(shared) = shared.upgrade() else {
+                return;
+            };
+            for (server, _) in answered.drain().filter(|(_, all)| *all) {
+                let saved = shared
+                    .manager
+                    .db()
+                    .with(|c| store::set_lyrics_checked(c, &server, until));
+                if let Err(e) = saved {
+                    log::warn!("cannot remember the lookup of lyrics: {e}");
+                }
+            }
         }
     }
 }
@@ -100,16 +140,29 @@ impl Downloads {
             return;
         }
         drop(caught_up);
-        let young = chrono::Utc::now().timestamp_millis() - CATCH_UP_MS;
-        for entry in self.done_entries(server_id) {
-            if entry.added_at < young {
-                continue;
-            }
-            // A track with a lyrics file is skipped by the thread.
-            if let Some(path) = entry.path {
-                self.save_lyrics_later(entry.track, path);
-            }
+        for (track, audio) in self.missed_lyrics(server_id) {
+            self.save_lyrics_later(track, audio);
         }
+    }
+
+    fn missed_lyrics(&self, server_id: &str) -> Vec<(Arc<Track>, PathBuf)> {
+        let young = store::now_ms() - CATCH_UP_MS;
+        let db = self.shared.manager.db();
+        let unchecked = db
+            .with(|c| store::lyrics_unchecked(c, server_id, young))
+            .unwrap_or_else(|e| {
+                log::warn!("cannot look for missed lyrics: {e}");
+                HashSet::new()
+            });
+        if unchecked.is_empty() {
+            return Vec::new();
+        }
+        self.done_entries(server_id)
+            .into_iter()
+            .filter(|entry| unchecked.contains(&entry.track.id))
+            .filter_map(|entry| Some((entry.track, entry.path?)))
+            .filter(|(_, audio)| !sidecar_path(audio).exists())
+            .collect()
     }
 
     /// Called when a download finishes; returns at once.
@@ -214,6 +267,37 @@ mod tests {
             thread::sleep(Duration::from_millis(10));
         }
         assert!(std::fs::read_to_string(file).unwrap().contains("la la la"));
+    }
+
+    #[test]
+    fn every_download_is_looked_up_only_once() {
+        let f = Fixture::new();
+        f.seed_done(1, true);
+        f.seed_done(2, true);
+        f.downloads.load("srv1").unwrap();
+        let missed = || {
+            let tracks = f.downloads.missed_lyrics("srv1").into_iter();
+            let mut ids: Vec<String> = tracks.map(|(track, _)| track.id.clone()).collect();
+            ids.sort();
+            ids
+        };
+        assert_eq!(missed(), ["t1", "t2"]);
+
+        // One has its file already.
+        let audio = f.downloads.dir().join("Test Server/x/t1.flac");
+        std::fs::create_dir_all(audio.parent().unwrap()).unwrap();
+        std::fs::write(audio.with_extension("lrc"), "la").unwrap();
+        assert_eq!(missed(), ["t2"]);
+
+        // For the other one nothing was found.
+        let db = f.downloads.shared.manager.db();
+        let until = store::now_ms() + 1;
+        db.with(|c| store::set_lyrics_checked(c, "srv2", until))
+            .unwrap();
+        assert_eq!(missed(), ["t2"]);
+        db.with(|c| store::set_lyrics_checked(c, "srv1", until))
+            .unwrap();
+        assert!(missed().is_empty());
     }
 
     #[test]
