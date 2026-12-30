@@ -1,15 +1,20 @@
 //! Musify without its windows: everything here is plain Rust that can be tested without a screen.
 
+pub mod auto_playlists;
 pub mod color;
 pub mod cover_match;
 pub mod custom_covers;
+pub mod db;
+pub mod downloads;
 pub mod equalizer;
 pub mod genre_color;
 pub mod greeting;
+pub mod history;
 pub mod html_text;
 pub mod http;
 pub mod i18n;
 pub mod io;
+pub mod jellyfin;
 pub mod layout;
 pub mod library;
 pub mod lyrics;
@@ -23,6 +28,7 @@ pub mod player_shuffle;
 pub mod provider;
 pub mod public_covers;
 pub mod quality;
+pub mod recap;
 pub mod registry;
 pub mod reorder;
 pub mod search;

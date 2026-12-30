@@ -280,10 +280,7 @@ mod tests {
         assert_eq!(params["duration"], "181");
         assert_eq!(
             request().headers,
-            [(
-                "Lrclib-Client".to_owned(),
-                CLIENT_HEADER.to_owned()
-            )]
+            [("Lrclib-Client".to_owned(), CLIENT_HEADER.to_owned())]
         );
     }
 
