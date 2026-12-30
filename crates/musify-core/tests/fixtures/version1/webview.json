@@ -1,0 +1,7 @@
+{
+  "localStorage": {
+    "musify.layout": "{\"state\":{\"libraryWidth\":410,\"libraryCollapsed\":false,\"rightPanel\":\"queue\",\"nowPlayingOpen\":true,\"rightWidth\":395,\"zoom\":1.1},\"version\":1}",
+    "musify.player-view": "{\"state\":{\"miniOnTop\":false},\"version\":0}",
+    "musify.lyrics.offset.track-7": "-300"
+  }
+}

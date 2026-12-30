@@ -1,4 +1,4 @@
-<p align="center"><img src="src-tauri/icons/musify-logo.svg" width="96" alt="Musify logo"></p>
+<p align="center"><img src="assets/logo/musify.svg" width="96" alt="Musify logo"></p>
 
 <h1 align="center">Musify</h1>
 
@@ -8,7 +8,8 @@
 
 ## What it does
 
-- **Sound first**: native audio engine with 64-bit processing, hi-res up to 32 bit / 384 kHz, gapless playback, crossfade, volume normalization, true-peak limiter and an exclusive mode that plays every track at its own sample rate.
+- **Light and native**: written in Rust from the window to the sound output, no browser inside. Starts in well under a second.
+- **Sound first**: audio engine with 64-bit processing, hi-res up to 32 bit / 384 kHz, gapless playback, crossfade, volume normalization, true-peak limiter and an exclusive mode that plays every track at its own sample rate.
 - **Equalizer**: 10 and 31 bands or parametric, presets, AutoEQ import, Deep Bass.
 - **Lyrics** that scroll with the music, from your server, `.lrc` files or LRCLIB.
 - **Downloads** for offline listening, playlists with drag and drop, queue, Shuffle+, continue where you stopped (also from another device).
@@ -34,17 +35,17 @@ Musify updates itself. The installer is not code-signed yet, so Windows SmartScr
 
 ## Build it yourself
 
-You need [Node.js 24+](https://nodejs.org), [Rust](https://rustup.rs) and the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) (on Windows: Visual Studio Build Tools with C++ and CMake).
+You need Windows, [Rust](https://rustup.rs) and the [Visual Studio Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) with C++ and CMake.
 
 ```bash
 git clone https://github.com/Bulma1337/musify.git
 cd musify
-npm install
-npm run tauri dev      # run it
-npm run tauri build    # installer in src-tauri/target/release/bundle
+cargo run -p musify                 # run it
+cargo build --release -p musify     # target/release/musify.exe
+packaging/windows/build.ps1         # installer in dist-native
 ```
 
-Before a pull request: `npm run typecheck`, `npm run lint`, `npm test`, and in `src-tauri/` `cargo clippy --all-targets -- -D warnings` and `cargo test`. Changes to the sound path need a measurement test.
+Debug builds keep their settings apart from an installed Musify. Before a pull request: `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace`. How the code is built: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Changes to the sound path need a measurement test.
 
 ## License
 

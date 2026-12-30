@@ -1,0 +1,15 @@
+{
+  "Metadata": { "IsSynced": true, "Offset": 2500000 },
+  "Lyrics": [
+    {
+      "Text": "Hello world",
+      "Start": 30000000,
+      "Cues": [
+        { "Position": 0, "EndPosition": 5, "Start": 30000000, "End": 33000000 },
+        { "Position": 6, "EndPosition": 11, "Start": 33500000, "End": 36000000 }
+      ]
+    },
+    { "Text": "", "Start": 62500000, "Cues": [] },
+    { "Text": "Second line", "Start": 95000000 }
+  ]
+}

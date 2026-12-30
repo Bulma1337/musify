@@ -1,0 +1,35 @@
+{
+  "subsonic-response": {
+    "status": "ok",
+    "searchResult3": {
+      "artist": { "id": 7, "name": "Solo", "albumCount": "2", "somethingElse": { "x": 1 } },
+      "album": [
+        {
+          "id": "a1",
+          "title": "Only a title",
+          "songCount": "3",
+          "duration": "60",
+          "year": "1999",
+          "releaseTypes": "Single",
+          "genres": ["Rock"]
+        },
+        "junk",
+        null,
+        { "id": "a2" }
+      ],
+      "song": [
+        {
+          "id": 42,
+          "title": "Numbers",
+          "duration": "1.5",
+          "track": "4",
+          "size": "10",
+          "userRating": "3",
+          "replayGain": { "trackGain": "-3.5" },
+          "artists": { "name": "One" },
+          "customTags": [["a", "b"]]
+        }
+      ]
+    }
+  }
+}

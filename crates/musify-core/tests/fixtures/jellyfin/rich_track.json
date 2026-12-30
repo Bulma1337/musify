@@ -1,0 +1,37 @@
+{
+  "Id": "t1",
+  "Name": "Song",
+  "Type": "Audio",
+  "Container": "flac",
+  "RunTimeTicks": 2005000000,
+  "ProductionYear": 2020,
+  "IndexNumber": 3,
+  "ParentIndexNumber": 2,
+  "Genres": ["Rock", "Pop"],
+  "Artists": ["A", "B"],
+  "ArtistItems": [
+    { "Id": "ar1", "Name": "A" },
+    { "Id": "ar2", "Name": "B" }
+  ],
+  "AlbumArtist": "A",
+  "AlbumArtists": [{ "Id": "ar1", "Name": "A" }],
+  "Album": "Alb",
+  "AlbumId": "al1",
+  "AlbumPrimaryImageTag": "albtag",
+  "ImageTags": { "Primary": "trktag" },
+  "NormalizationGain": -6.5,
+  "ProviderIds": { "MusicBrainzTrack": "mbid-1" },
+  "UserData": { "IsFavorite": true, "PlayCount": 7, "LastPlayedDate": "2024-06-01T10:00:00Z" },
+  "MediaSources": [
+    {
+      "Id": "t1",
+      "Container": "flac",
+      "Size": 1234,
+      "Bitrate": 950000,
+      "MediaStreams": [
+        { "Type": "Audio", "Codec": "FLAC", "BitRate": 900400, "SampleRate": 96000, "BitDepth": 24, "Channels": 2 },
+        { "Type": "EmbeddedImage", "Codec": "mjpeg" }
+      ]
+    }
+  ]
+}

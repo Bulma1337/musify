@@ -1,18 +1,9 @@
 # Logs
-logs
 *.log
-npm-debug.log*
 
-# Dependencies and build output
-node_modules
-dist
-dist-ssr
-*.local
-coverage
-
-# Rust / Tauri
-src-tauri/target
-src-tauri/gen/schemas
+# Build output
+/target
+/dist-native/
 
 # Secrets – the updater signing key must never be committed
 *.key
@@ -26,15 +17,11 @@ devservers/
 test-media/
 
 # Editor directories and files
-.vscode/*
-!.vscode/extensions.json
+.vscode
 .idea
 .DS_Store
 *.suo
 *.sw?
-
-# TypeScript build info
-*.tsbuildinfo
 
 # Git worktrees and local dev output (screenshots, caches) inside the project
 .worktrees/

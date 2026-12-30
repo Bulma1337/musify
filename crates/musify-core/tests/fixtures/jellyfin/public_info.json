@@ -1,0 +1,7 @@
+{
+  "ServerName": "Home",
+  "Version": "12.2.0",
+  "ProductName": "Jellyfin Server",
+  "Id": "srv-guid",
+  "StartupWizardCompleted": true
+}

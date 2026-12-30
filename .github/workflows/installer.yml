@@ -1,0 +1,40 @@
+name: Installer
+
+# Builds the setup and tries it on an empty computer: over version 1, over itself, and away again.
+on:
+  workflow_call:
+
+jobs:
+  installer:
+    name: Installer
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      # A change of the scripts alone does not need the long build again.
+      - uses: actions/cache/restore@v6
+        id: exe
+        with:
+          path: target/release/musify.exe
+          key: exe-${{ hashFiles('app/**', 'crates/**', 'assets/**', 'packaging/windows/icon.ico', 'Cargo.toml', 'Cargo.lock') }}
+      - uses: dtolnay/rust-toolchain@stable
+        if: steps.exe.outputs.cache-hit != 'true'
+      - uses: Swatinem/rust-cache@v2
+        if: steps.exe.outputs.cache-hit != 'true'
+      - run: cargo build --release -p musify
+        if: steps.exe.outputs.cache-hit != 'true'
+      - uses: actions/cache/save@v6
+        if: steps.exe.outputs.cache-hit != 'true'
+        with:
+          path: target/release/musify.exe
+          key: ${{ steps.exe.outputs.cache-primary-key }}
+      - run: packaging/windows/build.ps1
+        shell: pwsh
+      - run: packaging/windows/test-installer.ps1
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: setup
+          path: dist-native/*.exe
+          retention-days: 7

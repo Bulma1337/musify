@@ -1,0 +1,33 @@
+[package]
+name = "musify"
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+license-file = "../LICENSE"
+description = "Musify – a fast, lightweight desktop music player for Navidrome, Subsonic and Jellyfin"
+publish = false
+
+[features]
+# `--shots` draws pages into picture files; gpui only offers that with its test support.
+shots = ["gpui/test-support", "gpui_platform/test-support"]
+
+[dependencies]
+gpui.workspace = true
+gpui-component.workspace = true
+gpui_platform.workspace = true
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+crossbeam-channel.workspace = true
+futures.workspace = true
+base64 = "0.22"
+image.workspace = true
+log.workspace = true
+musify-audio.workspace = true
+musify-core.workspace = true
+musify-platform.workspace = true
+musify-ui.workspace = true
+parking_lot.workspace = true
+raw-window-handle = "0.6"
+serde_json.workspace = true
+
+[build-dependencies]
+embed-resource = "3"
