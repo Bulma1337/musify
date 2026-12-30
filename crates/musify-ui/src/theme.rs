@@ -1,4 +1,4 @@
-//! Color and size tokens (the former `src/styles/index.css`), the switchable accent and the fonts.
+//! Color and size tokens, the switchable accent and the fonts.
 
 use std::borrow::Cow;
 

@@ -131,6 +131,27 @@ mod tests {
         assert!(!is_built_in_preset_id("custom-1"));
     }
 
+    /// The engine is measured with the gains in this file, so they have to be the real ones.
+    #[test]
+    fn the_measured_presets_are_the_shipped_ones() {
+        let file = include_str!("../../../musify-audio/tests/golden/graphic_eq.json");
+        let golden: serde_json::Value = serde_json::from_str(file).unwrap();
+        let measured: Vec<(String, Vec<f64>)> = golden["presets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| {
+                let gains = serde_json::from_value(p["gainsDb"].clone()).unwrap();
+                (p["id"].as_str().unwrap().to_owned(), gains)
+            })
+            .collect();
+        let shipped: Vec<(String, Vec<f64>)> = BUILT_IN_PRESETS
+            .iter()
+            .map(|p| (p.id.to_owned(), p.gains_db.to_vec()))
+            .collect();
+        assert_eq!(measured, shipped);
+    }
+
     #[test]
     fn only_two_presets_use_the_bass_enhancer() {
         let with_bass: Vec<&str> = BUILT_IN_PRESETS

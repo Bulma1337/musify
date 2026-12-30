@@ -1,7 +1,7 @@
 //! Public, serializable API of the engine: commands in, events out, and all configuration types.
 //!
-//! Everything here crosses the Tauri IPC boundary as JSON (camelCase), so changes must be mirrored in
-//! the TypeScript types in `src/player/engine.ts`.
+//! The configuration types are saved in `settings.json` as they are (camelCase), so renaming a field
+//! loses what users have set.
 
 use std::path::PathBuf;
 

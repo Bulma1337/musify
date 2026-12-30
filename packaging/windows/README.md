@@ -10,10 +10,9 @@ again. It refuses to run anywhere else, because it replaces an installed Musify.
 
 ## Signature and latest.json
 
-Installed copies (1.x and 2.x) only accept a setup signed with the same key as before. Sign it with the Tauri
-signer (`npx @tauri-apps/cli signer sign <setup>`, with `TAURI_SIGNING_PRIVATE_KEY` and
-`TAURI_SIGNING_PRIVATE_KEY_PASSWORD` from the repository secrets). The content of the written `.sig` file goes
-into `latest.json` as it is; attach both the setup and `latest.json` to the release:
+Installed copies (1.x and 2.x) only accept a setup signed with the same key as before. `release.yml` does this for
+every tag `v<version>`: it signs the tested setup with Tauri's signer and the key from the repository secrets,
+writes `latest.json` with `latest-json.mjs` and puts both into a draft release. The result:
 
 ```json
 {

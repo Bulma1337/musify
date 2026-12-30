@@ -1,4 +1,4 @@
-//! The icons in `assets/icons` (Lucide, ISC). Made by `scripts/export-icons.mjs`; do not edit.
+//! The icons in `assets/icons` (Lucide, ISC). Made by `scripts/icon-list.mjs`; do not edit.
 
 macro_rules! icons {
     ($($name:ident => $file:literal,)+) => {

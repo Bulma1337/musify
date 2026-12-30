@@ -1,9 +1,8 @@
-//! Numbers, dates, durations and sizes as the UI language writes them: `src/lib/format.ts`, the
-//! byte sizes of the downloads and the number and date formats the pages built with `Intl`.
+//! Numbers, dates, durations and sizes as the UI language writes them.
 //!
 //! Every public function follows the language that is current at the time of the call. How each
 //! language writes them comes from `assets/intl.json` (made by `scripts/export-intl.mjs` from the
-//! CLDR data of Node), so everything reads exactly as in the web app.
+//! CLDR data of Node), so everything reads as in browsers.
 
 use std::collections::HashMap;
 use std::sync::LazyLock;

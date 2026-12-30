@@ -1,4 +1,4 @@
-//! The UI texts (`src/i18n/index.ts`): 27 languages, i18next-style keys, `{{name}}` placeholders
+//! The UI texts: 27 languages, i18next-style keys, `{{name}}` placeholders
 //! and plural suffixes, with English filling any gap.
 //!
 //! The files in `assets/locales` are compiled in. A language is parsed into a flat map the first
@@ -56,7 +56,7 @@ macro_rules! bundled {
     };
 }
 
-/// The message files, in the order of [`LANGUAGES`] (`scripts/merge-locales.mjs` writes them).
+/// The message files, in the order of [`LANGUAGES`].
 const SOURCES: [&str; LANGUAGES.len()] = bundled!(
     "de", "en", "fr", "es", "it", "pt", "nl", "pl", "cs", "sv", "da", "nb", "fi", "hu", "ro", "el",
     "uk", "ru", "tr", "ja", "ko", "zh-CN", "zh-TW", "hi", "id", "vi", "th",

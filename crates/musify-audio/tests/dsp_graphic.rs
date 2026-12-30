@@ -1,5 +1,5 @@
 //! Graphic EQ accuracy against the slider curve, end-to-end measurement through the running chain,
-//! solve timing and the golden fixture shared with the TypeScript mirror.
+//! solve timing and the golden fixture.
 //!
 //! Accuracy table: `cargo test -p musify-audio --release --test dsp_graphic -- --nocapture`
 //! Regenerate the golden fixture after an intentional change of the design:
@@ -17,8 +17,8 @@ use serde::{Deserialize, Serialize};
 
 const RATES: [u32; 4] = [44_100, 48_000, 96_000, 192_000];
 
-/// The built-in presets of `src/features/equalizer/presets.ts` (10-band values). The golden fixture
-/// carries them, and the Vitest side checks that they still equal the shipped presets.
+/// The built-in presets (10-band values). The golden fixture carries them, and a test of
+/// `musify-core` checks that they still equal the shipped ones.
 const PRESETS: [(&str, [f64; 10]); 22] = [
     ("flat", [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
     (
@@ -101,7 +101,7 @@ const PRESETS: [(&str, [f64; 10]); 22] = [
     ),
 ];
 
-/// Same as `resampleGraphicGains` in `eqMath.ts` (log-frequency interpolation, edge hold, 0.1 dB).
+/// From one set of bands to the other as the app does it (log-frequency interpolation, edge hold, 0.1 dB).
 fn resample(gains: &[f64], from: GraphicBands, to: GraphicBands) -> Vec<f64> {
     let src: Vec<f64> = from.center_frequencies().iter().map(|f| f.log2()).collect();
     to.center_frequencies()
@@ -402,7 +402,7 @@ fn measure_multisine(cfg: &DspConfig, fs: u32) {
 }
 
 // ------------------------------------------------------------------------------------------------
-// Golden fixture shared with `src/features/equalizer/eqMath.test.ts`.
+// Golden fixture.
 // ------------------------------------------------------------------------------------------------
 
 const GOLDEN_PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/golden/graphic_eq.json");

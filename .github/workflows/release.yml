@@ -1,37 +1,39 @@
 name: Release
 
+# A tag builds, tries and signs the setup and puts it into a draft. Installed copies update as soon
+# as the draft is published.
 on:
   push:
     tags: ["v*"]
-  workflow_dispatch:
 
 jobs:
-  windows:
-    name: Windows installer
-    runs-on: windows-latest
+  installer:
+    uses: ./.github/workflows/installer.yml
+
+  draft:
+    name: Draft release
+    needs: installer
+    runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: setup
+          path: dist
       - uses: actions/setup-node@v7
         with:
           node-version: 24
-          cache: npm
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: src-tauri
-      - run: npm ci
-      - uses: tauri-apps/tauri-action@v1
+      - name: Sign the setup
+        run: npx --yes @tauri-apps/cli@2.12.3 signer sign --app-version "${GITHUB_REF_NAME#v}" dist/*-setup.exe
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        with:
-          tagName: ${{ github.ref_name }}
-          releaseName: "Musify ${{ github.ref_name }}"
-          releaseBody: "Download the `Musify_*_x64-setup.exe` below to install. Existing installations update automatically."
-          releaseDraft: true
-          prerelease: false
-          uploadUpdaterJson: true
-          updaterJsonPreferNsis: true
+      - run: node packaging/windows/latest-json.mjs dist "$GITHUB_REF_NAME"
+      - run: >
+          gh release create "$GITHUB_REF_NAME" dist/*-setup.exe dist/latest.json --draft --verify-tag
+          --title "Musify $GITHUB_REF_NAME"
+          --notes "Download the setup below to install. Existing installations update automatically."
+        env:
+          GH_TOKEN: ${{ github.token }}

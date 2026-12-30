@@ -114,7 +114,7 @@ pub const MIN_INK_CONTRAST: f64 = 7.0;
 pub const MIN_SOFT_CONTRAST: f64 = 4.5;
 pub const MIN_ACCENT_CONTRAST: f64 = 4.5;
 
-// --- Color maths (WCAG 2.x), as src/lib/contrast.ts so generated years look as they did ----------
+// --- Color maths (WCAG 2.x). Generated years depend on it: they would change their colors ---------
 
 fn channels(hex: u32) -> [f64; 3] {
     [16, 8, 0].map(|shift| f64::from((hex >> shift) & 0xff))
