@@ -1,0 +1,28 @@
+{
+  "servers": [
+    {
+      "id": "srv-1",
+      "kind": "subsonic",
+      "name": "Zuhause",
+      "url": "https://music.example.com",
+      "username": "someone",
+      "serverType": "navidrome",
+      "serverVersion": "0.55.0",
+      "allowInsecureTls": true,
+      "authMode": "password",
+      "addedAt": "2026-01-02T03:04:05.000Z"
+    },
+    {
+      "id": "srv-2",
+      "kind": "jellyfin",
+      "name": "Jellyfin",
+      "url": "http://192.168.1.10:8096",
+      "username": "someone",
+      "userId": "u-1",
+      "serverType": "jellyfin",
+      "serverVersion": "10.10.0",
+      "addedAt": "2026-02-03T04:05:06.000Z"
+    }
+  ],
+  "activeServerId": "srv-1"
+}

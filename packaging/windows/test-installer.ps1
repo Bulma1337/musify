@@ -48,7 +48,7 @@ Start-Sleep 8
 Get-Content "$local\logs\Musify.log" -ErrorAction SilentlyContinue | Select-Object -First 30
 Test-That 'it was started after the update' ($null -ne (Get-Process musify -ErrorAction SilentlyContinue))
 Test-That 'the settings are still there' ((Get-Content "$data\settings.json" -Raw) -match 'ocean')
-Test-That 'the old browser data is gone' (-not (Test-Path "$local\EBWebView"))
+Test-That 'the old browser data is gone' (-not (Test-Path "$local\EBWebView\Default\old"))
 
 # The same version again by hand, while Musify runs.
 Invoke-Setup $setup '/S'

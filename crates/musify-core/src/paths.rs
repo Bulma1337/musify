@@ -52,21 +52,51 @@ pub fn move_old_data() {
 }
 
 /// Deletes what the browser engine of version 1 kept: often several hundred megabytes that nothing
-/// reads any more. Takes a moment.
+/// reads any more. Takes a moment. Panel sizes, zoom and lyrics offsets were only in there until
+/// 1.2.3 copied them to `webview.json`; without that copy their small folder stays.
 pub fn remove_browser_data() {
-    remove_browser_data_in(&cache_dir());
+    let copied = data_dir().join("webview.json").is_file();
+    remove_browser_data_in(&cache_dir(), copied);
 }
 
-fn remove_browser_data_in(dir: &Path) {
+fn remove_browser_data_in(dir: &Path, copied: bool) {
     let old = dir.join("EBWebView");
     if !old.is_dir() {
         return;
     }
-    match std::fs::remove_dir_all(&old) {
-        Ok(()) => log::info!("removed the browser data of version 1"),
+    let removed = if copied {
+        std::fs::remove_dir_all(&old).map(|()| true)
+    } else {
+        remove_all_but(&old, "Default").and_then(|removed| {
+            let profile = old.join("Default");
+            let inside = profile.is_dir() && remove_all_but(&profile, "Local Storage")?;
+            Ok(removed || inside)
+        })
+    };
+    match removed {
+        Ok(true) => log::info!("removed the browser data of version 1"),
+        Ok(false) => {}
         // The next start tries again.
         Err(e) => log::warn!("could not remove the browser data of version 1: {e}"),
     }
+}
+
+/// Empties a folder except for one entry; tells whether there was anything else.
+fn remove_all_but(dir: &Path, kept: &str) -> std::io::Result<bool> {
+    let mut removed = false;
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        if entry.file_name() == kept {
+            continue;
+        }
+        if entry.file_type()?.is_dir() {
+            std::fs::remove_dir_all(entry.path())?;
+        } else {
+            std::fs::remove_file(entry.path())?;
+        }
+        removed = true;
+    }
+    Ok(removed)
 }
 
 #[cfg(test)]
@@ -79,9 +109,19 @@ mod tests {
         std::fs::create_dir_all(dir.path().join("EBWebView/Default/Cache")).unwrap();
         std::fs::write(dir.path().join("EBWebView/Default/Cache/data_0"), "x").unwrap();
         std::fs::create_dir(dir.path().join("covers")).unwrap();
-        remove_browser_data_in(dir.path());
+        std::fs::create_dir_all(dir.path().join("EBWebView/Default/Local Storage/leveldb"))
+            .unwrap();
+        std::fs::write(dir.path().join("EBWebView/Local State"), "x").unwrap();
+
+        remove_browser_data_in(dir.path(), false);
+        let profile = dir.path().join("EBWebView/Default");
+        assert!(profile.join("Local Storage/leveldb").is_dir());
+        assert!(!profile.join("Cache").exists());
+        assert!(!dir.path().join("EBWebView/Local State").exists());
+
+        remove_browser_data_in(dir.path(), true);
         assert!(!dir.path().join("EBWebView").exists());
         assert!(dir.path().join("covers").is_dir());
-        remove_browser_data_in(dir.path());
+        remove_browser_data_in(dir.path(), true);
     }
 }
