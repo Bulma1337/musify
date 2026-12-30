@@ -17,6 +17,18 @@ und dem Risiko einer Aufgabe, nicht nach Gewohnheit.
 | S5    | Opus · hoch             | Audio-Engine-Kern (Threads, Gapless, Crossfade, Seek), DSP- und EQ-Mathematik, Architekturentscheidungen, Nebenläufigkeits- und Audio-Glitch-Bugs, Security-Review |
 | S6    | Opus · xhigh            | Nur Eskalation: kritischer Bug nach gescheitertem S5-Versuch, Abschluss-Architekturreview vor einem Release                                                        |
 
+## Aufteilung beim Umbau auf die native App (gilt vorrangig)
+
+| Modell     | Aufgabe                                                                                                     | Kontext je Agent |
+| ---------- | ----------------------------------------------------------------------------------------------------------- | ---------------- |
+| Opus 5.6   | Leitet, legt Schnittstellen fest, baut das Schwierige (Player-Zustand, Zusammenbau) und prüft allen Code    | –                |
+| Sonnet 5.6 | Ein Modul oder eine Seite je Agent, mit Tests. Lieber mehr Agents mit je einer Aufgabe als einer mit vielen | unter 256K       |
+| Haiku 5.5  | Einlesen, Recherche, Listen und Vergleiche, Übersetzungen. Ergebnisse prüft Opus                            | unter 100K       |
+| Fable 5.2  | Nur wenn eine Aufgabe es wirklich braucht                                                                   | unter 256K       |
+
+Gespart wird nicht an der Denkleistung, sondern durch besseres Aufteilen. Die Agents bekommen nur Datei-Werkzeuge
+(keine Shell); gebaut, getestet und verglichen wird in der Hauptsitzung. Architektur und Portier-Regeln: `NATIVE.md`.
+
 ## Regeln
 
 1. **Eskalation statt Wiederholung:** Scheitert ein Ergebnis in der Review, geht es eine Stufe höher. Dieselbe Stufe wird nicht einfach erneut versucht.

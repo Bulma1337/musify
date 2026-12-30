@@ -1,0 +1,16 @@
+[package]
+name = "musify"
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+license-file = "../LICENSE"
+description = "Musify – a fast, lightweight desktop music player for Navidrome, Subsonic and Jellyfin"
+publish = false
+
+[dependencies]
+gpui.workspace = true
+gpui-component.workspace = true
+gpui_platform.workspace = true
+log.workspace = true
+musify-core.workspace = true
+musify-ui.workspace = true

@@ -1,0 +1,42 @@
+[workspace]
+resolver = "3"
+members = ["app", "crates/musify-audio", "crates/musify-cast", "crates/musify-core", "crates/musify-ui"]
+# The former Tauri shell, kept only until the native app has replaced it.
+exclude = ["src-tauri"]
+
+[workspace.package]
+version = "2.0.0"
+edition = "2024"
+repository = "https://github.com/Bulma1337/musify"
+
+[workspace.dependencies]
+musify-audio = { path = "crates/musify-audio" }
+musify-cast = { path = "crates/musify-cast" }
+musify-core = { path = "crates/musify-core" }
+musify-ui = { path = "crates/musify-ui" }
+crossbeam-channel = "0.5"
+gpui = "0.3.0"
+gpui-component = "1.2.0"
+gpui_platform = "0.3.0"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp"] }
+log = "0.4"
+parking_lot = "0.12"
+serde = { version = "1", features = ["derive", "rc"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+thiserror = "2"
+windows = "0.62"
+
+# Audio DSP must stay fast even in debug builds, otherwise playback glitches. No debug info for
+# dependencies: it made the build folder grow to many gigabytes.
+[profile.dev]
+debug = "line-tables-only"
+[profile.dev.package."*"]
+debug = false
+opt-level = 2
+
+# Unwinds on panics on purpose: the decoder catches those of broken files.
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = 3
+strip = true

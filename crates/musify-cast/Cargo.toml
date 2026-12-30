@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 description = "Musify's network speakers: discovery (SSDP, mDNS), UPnP/DLNA and Cast v2 renderer control, LAN stream proxy"
 repository = "https://github.com/Bulma1337/musify"
-license-file = "../../../LICENSE"
+license-file = "../../LICENSE"
 publish = false
 
 [dependencies]
