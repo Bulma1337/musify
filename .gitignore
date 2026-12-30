@@ -40,3 +40,6 @@ test-media/
 # Git worktrees and local dev output (screenshots, caches) inside the project
 .worktrees/
 .dev/
+
+# Installers of the native app
+/dist-native/

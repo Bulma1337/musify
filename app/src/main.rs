@@ -39,6 +39,7 @@ fn main() {
     paths::move_old_data();
     logging::start(&paths::cache_dir().join("logs"));
     log::info!("Musify {}", env!("CARGO_PKG_VERSION"));
+    musify_platform::notify::set_process_id(&paths::identifier());
     // Started by Windows: stays in the corner of the taskbar until the user opens the window.
     let minimized = std::env::args().any(|argument| argument == "--minimized");
     gpui_platform::application()
@@ -56,6 +57,8 @@ fn main() {
             })
             .detach();
             state::updates::start(cx);
+            cx.background_spawn(async { paths::remove_browser_data() })
+                .detach();
             open_window(!minimized, bell, events, cx);
         });
 }

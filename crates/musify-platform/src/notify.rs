@@ -6,6 +6,7 @@ use std::sync::OnceLock;
 use windows::Data::Xml::Dom::XmlDocument;
 use windows::Foundation::TypedEventHandler;
 use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};
+use windows::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
 use windows::core::{HSTRING, IInspectable};
 
 use crate::autostart::set_string;
@@ -40,6 +41,16 @@ fn register(identifier: &str, name: &str, value: &str) {
     let key = format!(r"Software\Classes\AppUserModelId\{identifier}");
     if let Err(e) = set_string(&key, name, value) {
         log::warn!("notifications could not be set up: {e}");
+    }
+}
+
+/// Tells Windows which app this process belongs to, so that the media overlay, the taskbar and the
+/// notifications show its name and icon. Before the first window.
+pub fn set_process_id(identifier: &str) {
+    // SAFETY: the text lives until the call returns.
+    let result = unsafe { SetCurrentProcessExplicitAppUserModelID(&HSTRING::from(identifier)) };
+    if let Err(e) = result {
+        log::warn!("the app could not be named to Windows: {e}");
     }
 }
 

@@ -1,7 +1,7 @@
 //! Where the app keeps its data. The identifier names the folders and must never change: settings,
 //! downloads, history and sign-ins of installed versions are stored under it.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub const IDENTIFIER: &str = "io.github.bulma1337.musify";
 /// Before the rename (Navify → Musify).
@@ -48,5 +48,40 @@ pub fn move_old_data() {
                 eprintln!("could not move {} to {}: {e}", old.display(), new.display());
             }
         }
+    }
+}
+
+/// Deletes what the browser engine of version 1 kept: often several hundred megabytes that nothing
+/// reads any more. Takes a moment.
+pub fn remove_browser_data() {
+    remove_browser_data_in(&cache_dir());
+}
+
+fn remove_browser_data_in(dir: &Path) {
+    let old = dir.join("EBWebView");
+    if !old.is_dir() {
+        return;
+    }
+    match std::fs::remove_dir_all(&old) {
+        Ok(()) => log::info!("removed the browser data of version 1"),
+        // The next start tries again.
+        Err(e) => log::warn!("could not remove the browser data of version 1: {e}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_browser_data_goes() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("EBWebView/Default/Cache")).unwrap();
+        std::fs::write(dir.path().join("EBWebView/Default/Cache/data_0"), "x").unwrap();
+        std::fs::create_dir(dir.path().join("covers")).unwrap();
+        remove_browser_data_in(dir.path());
+        assert!(!dir.path().join("EBWebView").exists());
+        assert!(dir.path().join("covers").is_dir());
+        remove_browser_data_in(dir.path());
     }
 }

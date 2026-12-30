@@ -8,8 +8,8 @@ mod update_button;
 
 use gpui::prelude::*;
 use gpui::{
-    App, Context, Div, Entity, FocusHandle, KeyDownEvent, MouseButton, NavigationDirection,
-    StyleRefinement, Window, deferred, div,
+    AnyElement, App, Context, Div, Entity, FocusHandle, KeyDownEvent, MouseButton,
+    NavigationDirection, StyleRefinement, Window, deferred, div,
 };
 use musify_core::i18n::{t, t_with};
 use musify_core::layout::{LIBRARY_COLLAPSED_WIDTH, Layout, PlayerView};
@@ -208,7 +208,6 @@ impl Shell {
                 cx,
             )
         });
-        let full = || StyleRefinement::default().size_full();
         let row = div()
             .flex()
             .flex_1()
@@ -219,7 +218,7 @@ impl Shell {
                     .flex_none()
                     .w(u(library_width))
                     .h_full()
-                    .child(self.library.clone().cached(full())),
+                    .child(region(&self.library, window)),
             )
             .child(library_edge)
             .child(
@@ -228,7 +227,7 @@ impl Shell {
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .child(self.main.clone().cached(full())),
+                    .child(region(&self.main, window)),
             )
             .children(right_edge)
             .when(right_width > 0., |row| {
@@ -237,7 +236,7 @@ impl Shell {
                         .flex_none()
                         .w(u(right_width))
                         .h_full()
-                        .child(self.panel.clone().cached(full())),
+                        .child(region(&self.panel, window)),
                 )
             });
         div()
@@ -249,7 +248,7 @@ impl Shell {
                     .flex_none()
                     .w_full()
                     .h(u(64.))
-                    .child(self.title_bar.clone().cached(full())),
+                    .child(region(&self.title_bar, window)),
             )
             .children(cx.session().offline.then(|| offline_banner(cx)))
             .child(row)
@@ -362,6 +361,16 @@ impl Shell {
             }
         }
     }
+}
+
+/// A part of the window that is drawn anew only when something it shows has changed. The toolkit
+/// leaves such kept parts out of what screen readers get, so nothing is kept while one listens.
+fn region<V: Render>(view: &Entity<V>, window: &Window) -> AnyElement {
+    if window.is_a11y_active() {
+        return div().size_full().child(view.clone()).into_any_element();
+    }
+    let full = StyleRefinement::default().size_full();
+    view.clone().cached(full).into_any_element()
 }
 
 impl Render for Shell {

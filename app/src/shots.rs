@@ -194,6 +194,9 @@ enum Step {
     Wait(u64),
     /// Before anything that starts to play.
     Volume(f64),
+    /// Prepares the profile for trying the real app: notifications and closing to the tray on,
+    /// nothing in Discord.
+    Background,
 }
 
 impl Shot {
@@ -234,6 +237,7 @@ impl Step {
             ("key", _) => Self::Key(value.to_owned()),
             ("type", _) => Self::Type(value.to_owned()),
             ("wait", [ms]) => Self::Wait(*ms as u64),
+            ("background", _) => Self::Background,
             ("volume", [volume]) => Self::Volume(f64::from(*volume)),
             _ => return None,
         })
@@ -309,6 +313,13 @@ impl Step {
                 }
             }
             Self::Wait(ms) => return wait(cx, *ms).await,
+            Self::Background => cx.update(|cx| {
+                cx.update_settings(|settings| {
+                    settings.discord_presence = false;
+                    settings.close_to_tray = true;
+                    settings.notify_track_change = true;
+                });
+            }),
             Self::Volume(volume) => {
                 cx.update(|cx| cx.update_player(|player| player.set_volume(*volume)));
             }

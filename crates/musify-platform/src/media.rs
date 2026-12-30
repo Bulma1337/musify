@@ -99,16 +99,10 @@ trait Overlay {
     fn set_playback(&mut self, playback: MediaPlayback);
 }
 
-/// The addresses to try for a cover file. The first is the form version 1 handed over. `souvlaki`
-/// only cuts off `file://` and Windows is picky about what is left, so the plain Windows path
-/// follows in case the first one is refused.
-fn cover_urls(path: &Path) -> [String; 2] {
-    let path = path.to_string_lossy();
-    let forward = path.replace('\\', "/");
-    [
-        format!("file:///{}", forward.trim_start_matches('/')),
-        format!("file://{}", path.replace('/', "\\")),
-    ]
+/// The address of a cover file. `souvlaki` only cuts off `file://` and Windows wants a plain path
+/// with backslashes after that; a proper `file:///C:/…` is refused.
+fn cover_url(path: &Path) -> String {
+    format!("file://{}", path.to_string_lossy().replace('/', "\\"))
 }
 
 fn metadata<'a>(track: &'a MediaTrack, cover_url: Option<&'a str>) -> MediaMetadata<'a> {
@@ -125,8 +119,7 @@ struct SystemOverlay(souvlaki::MediaControls);
 
 impl Overlay for SystemOverlay {
     fn set_metadata(&mut self, track: &MediaTrack) {
-        let urls = track.cover.as_deref().map(cover_urls);
-        for url in urls.into_iter().flatten() {
+        if let Some(url) = track.cover.as_deref().map(cover_url) {
             match self.0.set_metadata(metadata(track, Some(&url))) {
                 Ok(()) => return,
                 Err(e) => log::warn!("media controls: the cover was not taken: {e:?}"),
@@ -309,10 +302,9 @@ mod tests {
     }
 
     #[test]
-    fn cover_address_has_the_form_of_version_1() {
-        let [first, second] = cover_urls(Path::new(r"C:\Users\x\cache\media-cover.0.img"));
-        assert_eq!(first, "file:///C:/Users/x/cache/media-cover.0.img");
-        assert_eq!(second, r"file://C:\Users\x\cache\media-cover.0.img");
+    fn cover_address_is_a_plain_windows_path() {
+        let url = cover_url(Path::new(r"C:\Users\x/cache\media-cover.0.img"));
+        assert_eq!(url, r"file://C:\Users\x\cache\media-cover.0.img");
     }
 
     #[test]

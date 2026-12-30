@@ -405,10 +405,7 @@ fn measure_multisine(cfg: &DspConfig, fs: u32) {
 // Golden fixture shared with `src/features/equalizer/eqMath.test.ts`.
 // ------------------------------------------------------------------------------------------------
 
-const GOLDEN_PATH: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/tests/golden/graphic_eq.json"
-);
+const GOLDEN_PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/golden/graphic_eq.json");
 const GOLDEN_POINTS: usize = 48;
 
 #[derive(Serialize, Deserialize, Debug)]

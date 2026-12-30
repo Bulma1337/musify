@@ -294,6 +294,9 @@ impl RenderOnce for Slider {
         slider
             .role(Role::Slider)
             .aria_label(self.label)
+            .aria_min_numeric_value(0.)
+            .aria_max_numeric_value(100.)
+            .aria_numeric_value(f64::from(self.value * 100.).round())
             .when_some(self.value_text, |this, text| this.aria_value(text))
     }
 }
