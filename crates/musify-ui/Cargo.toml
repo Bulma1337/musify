@@ -8,6 +8,7 @@ description = "Musify's design system: colors, controls, menus, lists and covers
 publish = false
 
 [dependencies]
+futures.workspace = true
 gpui.workspace = true
 gpui-component.workspace = true
 image.workspace = true

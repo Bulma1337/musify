@@ -7,6 +7,10 @@ license-file = "../LICENSE"
 description = "Musify – a fast, lightweight desktop music player for Navidrome, Subsonic and Jellyfin"
 publish = false
 
+[features]
+# `--shots` draws pages into picture files; gpui only offers that with its test support.
+shots = ["gpui/test-support", "gpui_platform/test-support"]
+
 [dependencies]
 gpui.workspace = true
 gpui-component.workspace = true

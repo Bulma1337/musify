@@ -172,7 +172,7 @@ pub fn map_limit<T: Sync, R: Send>(
     let mut done: Vec<(usize, R)> = std::thread::scope(|scope| {
         let mut workers = Vec::new();
         for _ in 0..limit.max(1).min(items.len()) {
-            workers.push(scope.spawn(&work));
+            workers.push(scope.spawn(work));
         }
         workers
             .into_iter()

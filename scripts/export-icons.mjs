@@ -1,6 +1,7 @@
-// Writes the Lucide icons (ISC) the app uses as SVG files to assets/icons/<kebab-name>.svg.
-// Usage: node scripts/export-icons.mjs Name [Name …]   (names as in lucide-react)
-import { writeFileSync } from "node:fs";
+// Writes the Lucide icons (ISC) the app uses as SVG files to assets/icons/<kebab-name>.svg, and the
+// list of all of them to crates/musify-ui/src/icon_names.rs.
+// Usage: node scripts/export-icons.mjs [Name …]   (names as in lucide-react)
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import * as icons from "lucide-react";
@@ -13,8 +14,10 @@ for (const name of process.argv.slice(2)) {
     .replace(/ aria-hidden="true"/, "")
     .replace(/currentColor/g, "#000");
   writeFileSync(`assets/icons/${file}.svg`, `${svg}\n`);
-  // Filled variant for the icons that are drawn filled when active (Tailwind `fill-current`).
-  if (["Heart", "Play", "Pause", "SkipBack", "SkipForward", "Pin", "Square"].includes(name)) {
-    writeFileSync(`assets/icons/${file}-filled.svg`, `${svg.replace('fill="none"', 'fill="#000"')}\n`);
-  }
 }
+
+const rust = "crates/musify-ui/src/icon_names.rs";
+const names = readdirSync("assets/icons").map((file) => file.replace(".svg", "")).sort();
+const pascal = (name) => name.replace(/(^|-)(.)/g, (_, _dash, letter) => letter.toUpperCase());
+const list = names.map((name) => `    ${pascal(name)} => "${name}",`).join("\n");
+writeFileSync(rust, readFileSync(rust, "utf8").replace(/\nicons! \{\n[^}]*\}/, `\nicons! {\n${list}\n}`));

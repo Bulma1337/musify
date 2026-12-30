@@ -15,6 +15,7 @@ musify-cast = { path = "crates/musify-cast" }
 musify-core = { path = "crates/musify-core" }
 musify-ui = { path = "crates/musify-ui" }
 crossbeam-channel = "0.5"
+futures = "0.3"
 gpui = "0.3.0"
 gpui-component = "1.2.0"
 gpui_platform = "0.3.0"

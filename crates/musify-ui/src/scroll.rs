@@ -1,0 +1,400 @@
+//! Scrolling like before: the wheel glides, and the 12-pixel scrollbar takes room beside the content
+//! only while there is something to scroll.
+
+use std::cell::Cell;
+use std::rc::Rc;
+use std::time::Instant;
+
+use gpui::prelude::*;
+use gpui::{
+    AnyElement, App, Bounds, ContentMask, DispatchPhase, Element, ElementId, GlobalElementId,
+    HitboxBehavior, InspectorElementId, LayoutId, MouseMoveEvent, Pixels, Point, ScrollDelta,
+    ScrollHandle, StyleRefinement, Window, canvas, div, fill, point, px, size,
+};
+
+use crate::drag::{DragArea, DragPhase};
+use crate::theme::{self, u, upx};
+
+/// Width of the scrollbar in design pixels.
+pub const SCROLLBAR: f32 = 12.;
+/// One notch of the wheel is three lines and moved the page by 100 pixels.
+const LINE: f32 = 100. / 3.;
+/// Time constant of the glide, in seconds.
+const GLIDE: f32 = 0.045;
+const MIN_THUMB: f32 = 24.;
+
+#[derive(Default)]
+struct Inner {
+    handle: ScrollHandle,
+    /// Where the glide is heading (distance from the top), and its last step.
+    target: Cell<Option<(f32, Instant)>>,
+    /// Whether the content was higher than the area in the last frame.
+    overflows: Cell<bool>,
+    /// Distance between the pointer and the top of the thumb while it is dragged.
+    grab: Cell<Option<f32>>,
+    thumb_hovered: Cell<bool>,
+}
+
+/// Position of a scrollable area. Keep it in the page's state so that it survives going back.
+#[derive(Clone, Default)]
+pub struct Scroll(Rc<Inner>);
+
+impl Scroll {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Distance scrolled from the top, in window pixels.
+    pub fn top(&self) -> f32 {
+        -(self.0.handle.offset().y / px(1.))
+    }
+
+    /// The furthest [`Scroll::top`] can get.
+    pub fn max(&self) -> f32 {
+        self.0.handle.max_offset().y / px(1.)
+    }
+
+    /// The visible area in window coordinates, as of the last frame.
+    pub fn viewport(&self) -> Bounds<Pixels> {
+        self.0.handle.bounds()
+    }
+
+    /// Jumps to a position.
+    pub fn set_top(&self, top: f32) {
+        self.0.target.set(None);
+        self.jump(top);
+    }
+
+    fn jump(&self, top: f32) {
+        let offset = self.0.handle.offset();
+        self.0.handle.set_offset(point(offset.x, px(-top.max(0.))));
+    }
+
+    /// Glides to a position.
+    pub fn glide_to(&self, top: f32, window: &mut Window) {
+        let top = top.clamp(0., self.max());
+        let started = self
+            .0
+            .target
+            .get()
+            .map_or_else(Instant::now, |(_, last)| last);
+        self.0.target.set(Some((top, started)));
+        window.refresh();
+    }
+
+    /// Scrolls just far enough to show the range `from..to` of the content.
+    pub fn reveal(&self, from: f32, to: f32) {
+        let height = self.viewport().size.height / px(1.);
+        let top = self.top();
+        if from < top {
+            self.set_top(from);
+        } else if to > top + height {
+            self.set_top(to - height);
+        }
+    }
+
+    /// Moves one step of the glide. True while it is still going.
+    fn step(&self, reduce_motion: bool) -> bool {
+        let Some((target, last)) = self.0.target.get() else {
+            return false;
+        };
+        let now = Instant::now();
+        // A first step as long as a frame, so the wheel answers at once.
+        let passed = (now - last).as_secs_f32().clamp(1. / 240., 0.05);
+        let top = self.top();
+        let next = top + (target - top) * (1. - (-passed / GLIDE).exp());
+        if reduce_motion || (target - next).abs() < 0.5 {
+            self.0.target.set(None);
+            self.jump(target);
+            return false;
+        }
+        self.jump(next);
+        self.0.target.set(Some((target, now)));
+        true
+    }
+
+    fn wheel(&self, delta: ScrollDelta, window: &mut Window) -> bool {
+        if self.max() < 1. {
+            return false;
+        }
+        match delta {
+            // Touchpads bring their own smoothness.
+            ScrollDelta::Pixels(delta) => {
+                self.set_top((self.top() - delta.y / px(1.)).min(self.max()));
+                window.refresh();
+            }
+            ScrollDelta::Lines(delta) => {
+                let from = self.0.target.get().map_or(self.top(), |(target, _)| target);
+                let target = (from - delta.y * LINE).clamp(0., self.max());
+                let started = self
+                    .0
+                    .target
+                    .get()
+                    .map_or_else(Instant::now, |(_, last)| last);
+                self.0.target.set(Some((target, started)));
+                window.refresh();
+            }
+        }
+        true
+    }
+
+    /// Offset and length of the thumb on a bar of this length.
+    fn thumb(&self, bar: f32, min: f32) -> Option<(f32, f32)> {
+        let (height, max) = (self.viewport().size.height / px(1.), self.max());
+        if max < 1. || height <= 0. {
+            return None;
+        }
+        let length = (bar * height / (height + max)).max(min).min(bar);
+        Some(((bar - length) * (self.top() / max).clamp(0., 1.), length))
+    }
+}
+
+/// A vertically scrolling area that fills its parent. Style it like a `div`.
+pub fn scroll_area(id: impl Into<ElementId>, scroll: &Scroll) -> ScrollArea {
+    ScrollArea {
+        id: id.into(),
+        scroll: scroll.clone(),
+        max_height: None,
+        gutter: true,
+        children: Vec::new(),
+        style: StyleRefinement::default(),
+    }
+}
+
+#[derive(IntoElement)]
+pub struct ScrollArea {
+    id: ElementId,
+    scroll: Scroll,
+    max_height: Option<Pixels>,
+    gutter: bool,
+    children: Vec<AnyElement>,
+    style: StyleRefinement,
+}
+
+impl ScrollArea {
+    /// As high as its content, up to this height (menus, dialogs), instead of filling the parent.
+    pub fn fit(mut self, max_height: Pixels) -> Self {
+        self.max_height = Some(max_height);
+        self
+    }
+
+    /// Lays the scrollbar over the content instead of making room for it.
+    pub fn overlay_bar(mut self) -> Self {
+        self.gutter = false;
+        self
+    }
+}
+
+impl ParentElement for ScrollArea {
+    fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
+        self.children.extend(elements);
+    }
+}
+
+impl Styled for ScrollArea {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
+    }
+}
+
+impl RenderOnce for ScrollArea {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let scroll = self.scroll;
+        if scroll.step(cx.reduce_motion()) {
+            window.request_animation_frame();
+        }
+        let overflows = scroll.0.overflows.get();
+        let drag = DragArea::new((self.id.clone(), "bar"), window, cx);
+        let dragging = drag.dragging;
+
+        let mut content = div().w_full().flex_none();
+        content.style().refine(&self.style);
+        let wheel = scroll.clone();
+        let viewport = div()
+            .id(self.id)
+            .w_full()
+            .overflow_hidden()
+            .track_scroll(&scroll.0.handle)
+            .on_scroll(move |event, window, cx| {
+                // An area that cannot scroll leaves the wheel to the one around it.
+                if !event.modifiers.control && wheel.wheel(event.delta, window) {
+                    cx.stop_propagation();
+                }
+            })
+            .child(content.children(self.children));
+
+        // Placed after the content, so its size of this frame is known.
+        let watch = scroll.clone();
+        let paint = scroll.clone();
+        let bar = div()
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .right_0()
+            .w(u(SCROLLBAR))
+            .child(
+                canvas(
+                    move |bounds, window, _| {
+                        let now = watch.max() >= 1.;
+                        if watch.0.overflows.replace(now) != now {
+                            window.request_animation_frame();
+                        }
+                        window.insert_hitbox(bounds, HitboxBehavior::Normal)
+                    },
+                    move |bounds, hitbox, window, _| {
+                        let thumb = {
+                            let paint = paint.clone();
+                            move |window: &Window| {
+                                let bar = bounds.size.height / px(1.);
+                                let min = upx(MIN_THUMB, window) / px(1.);
+                                paint.thumb(bar, min).map(|(top, length)| {
+                                    let origin = point(bounds.left(), bounds.top() + px(top));
+                                    Bounds::new(origin, size(bounds.size.width, px(length)))
+                                })
+                            }
+                        };
+                        let Some(shape) = thumb(window) else { return };
+                        let hovered =
+                            hitbox.is_hovered(window) && shape.contains(&window.mouse_position());
+                        paint.0.thumb_hovered.set(hovered);
+                        let color = theme::white(if hovered || dragging { 0.45 } else { 0.28 });
+                        let inner = shape.inset(upx(3., window));
+                        let radius = inner.size.width / 2.;
+                        window.paint_quad(fill(inner, color).corner_radii(radius));
+                        window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, _| {
+                            if phase != DispatchPhase::Bubble {
+                                return;
+                            }
+                            let hovered = hitbox.is_hovered(window)
+                                && thumb(window)
+                                    .is_some_and(|shape| shape.contains(&event.position));
+                            if paint.0.thumb_hovered.replace(hovered) != hovered {
+                                window.refresh();
+                            }
+                        });
+                    },
+                )
+                .absolute()
+                .size_full(),
+            )
+            .when(overflows, |this| {
+                let scroll = scroll.clone();
+                this.child(drag.element(move |event, window, _| {
+                    let bar = event.bounds.size.height / px(1.);
+                    let min = upx(MIN_THUMB, window) / px(1.);
+                    let Some((top, length)) = scroll.thumb(bar, min) else {
+                        return;
+                    };
+                    let y = (event.position.y - event.bounds.top()) / px(1.);
+                    match event.phase {
+                        DragPhase::Start if (top..top + length).contains(&y) => {
+                            scroll.0.grab.set(Some(y - top));
+                        }
+                        // Beside the thumb: a page further.
+                        DragPhase::Start => {
+                            let page = scroll.viewport().size.height / px(1.) * 0.875;
+                            let page = if y < top { -page } else { page };
+                            scroll.glide_to(scroll.top() + page, window);
+                        }
+                        DragPhase::Move => {
+                            let Some(grab) = scroll.0.grab.get() else {
+                                return;
+                            };
+                            let way = (bar - length).max(1.);
+                            let share = ((y - grab) / way).clamp(0., 1.);
+                            scroll.set_top(share * scroll.max());
+                            window.refresh();
+                        }
+                        DragPhase::End => scroll.0.grab.set(None),
+                    }
+                }))
+            });
+
+        let area = div().relative();
+        match self.max_height {
+            Some(height) => area.w_full().child(viewport.max_h(height)),
+            None => area.size_full().min_h_0().child(viewport.h_full()),
+        }
+        .when(overflows && self.gutter, |this| this.pr(u(SCROLLBAR)))
+        .child(bar)
+    }
+}
+
+/// Keeps its child in view while its parent scrolls past (`position: sticky`): it stays `top` design
+/// pixels below the upper edge of the scrolling area, but never leaves the space it is given by
+/// `within` (height of the content it belongs to, from its own top).
+pub fn sticky(top: f32, within: Option<Pixels>, child: impl IntoElement) -> Sticky {
+    Sticky {
+        top,
+        within,
+        child: Some(child.into_any_element()),
+    }
+}
+
+pub struct Sticky {
+    top: f32,
+    within: Option<Pixels>,
+    child: Option<AnyElement>,
+}
+
+impl Element for Sticky {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        let child = self.child.as_mut().expect("laid out once");
+        (child.request_layout(window, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        _: &mut App,
+    ) {
+        let Some(child) = self.child.take() else {
+            return;
+        };
+        let mask = window.content_mask();
+        let line = mask.bounds.top() + upx(self.top, window);
+        let mut shift = (line - bounds.top()).max(px(0.));
+        if let Some(within) = self.within {
+            shift = shift.min((within - bounds.size.height).max(px(0.)));
+        }
+        let offset: Point<Pixels> = window.element_offset() + point(px(0.), shift);
+        // Drawn after its siblings, which would cover it otherwise.
+        let mask = ContentMask {
+            bounds: mask.bounds,
+        };
+        window.defer_draw(child, offset, 0, Some(mask));
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        _: &mut (),
+        _: &mut Window,
+        _: &mut App,
+    ) {
+    }
+}
