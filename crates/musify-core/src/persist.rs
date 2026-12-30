@@ -6,7 +6,7 @@
 //!
 //! Writes are collected and saved by a background thread, atomically (temp file, then rename).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
@@ -30,14 +30,22 @@ struct Inner {
     dir: PathBuf,
     state: Mutex<State>,
     wake: Condvar,
+    /// Held during a save: two of them must not overtake each other.
+    saving: Mutex<()>,
 }
 
 #[derive(Default)]
 struct State {
-    files: HashMap<String, Map<String, Value>>,
-    dirty: BTreeMap<String, ()>,
+    /// Shared with the thread that writes them, so saving a large file never holds the lock.
+    files: HashMap<String, Arc<Map<String, Value>>>,
+    /// Files with unsaved changes.
+    dirty: BTreeSet<String>,
+    /// Values that are still to be made, by file and key.
+    later: BTreeMap<(String, String), Later>,
     closed: bool,
 }
+
+type Later = Box<dyn FnOnce() -> serde_json::Result<Value> + Send>;
 
 impl Persist {
     /// `dir` is the app data folder (`crate::paths::data_dir`).
@@ -46,6 +54,7 @@ impl Persist {
             dir,
             state: Mutex::default(),
             wake: Condvar::new(),
+            saving: Mutex::default(),
         });
         let weak = Arc::downgrade(&inner);
         std::thread::Builder::new()
@@ -56,7 +65,7 @@ impl Persist {
                     if state.closed {
                         return;
                     }
-                    if state.dirty.is_empty() {
+                    if state.dirty.is_empty() && state.later.is_empty() {
                         // Wakes up now and then to notice that the store is gone.
                         inner.wake.wait_for(&mut state, Duration::from_secs(5));
                         continue;
@@ -94,13 +103,20 @@ impl Persist {
             Ok(value) => value,
             Err(e) => return log::error!("cannot save {key} in {file}: {e}"),
         };
-        let mut state = self.inner.state.lock();
-        let values = self.inner.file(&mut state, file);
-        if values.get(key) == Some(&value) {
-            return;
-        }
-        values.insert(key.to_owned(), value);
-        state.dirty.insert(file.to_owned(), ());
+        self.inner.put(file, key, value);
+        self.inner.wake.notify_one();
+    }
+
+    /// Like `write`, for large values: `make` runs on the saving thread. Only the last one given
+    /// before a save is used; until then `read` returns the old value.
+    pub fn write_later(
+        &self,
+        file: &str,
+        key: &str,
+        make: impl FnOnce() -> serde_json::Result<Value> + Send + 'static,
+    ) {
+        let id = (file.to_owned(), key.to_owned());
+        self.inner.state.lock().later.insert(id, Box::new(make));
         self.inner.wake.notify_one();
     }
 
@@ -128,10 +144,19 @@ impl Persist {
 }
 
 impl Inner {
-    fn file<'a>(&self, state: &'a mut State, file: &str) -> &'a mut Map<String, Value> {
+    fn put(&self, file: &str, key: &str, value: Value) {
+        let mut state = self.state.lock();
+        let values = self.file(&mut state, file);
+        if values.get(key) != Some(&value) {
+            Arc::make_mut(values).insert(key.to_owned(), value);
+            state.dirty.insert(file.to_owned());
+        }
+    }
+
+    fn file<'a>(&self, state: &'a mut State, file: &str) -> &'a mut Arc<Map<String, Value>> {
         state.files.entry(file.to_owned()).or_insert_with(|| {
             let path = self.dir.join(file);
-            match fs::read(&path) {
+            Arc::new(match fs::read(&path) {
                 Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|e| {
                     log::error!("{} is damaged: {e}", path.display());
                     // Kept for a look by hand; the next save writes a new file.
@@ -143,19 +168,29 @@ impl Inner {
                     log::error!("cannot read {}: {e}", path.display());
                     Map::new()
                 }
-            }
+            })
         })
     }
 
     fn flush(&self) {
-        // The files are written while the lock is held: two flushes must not overtake each other.
-        let mut state = self.state.lock();
-        let dirty = std::mem::take(&mut state.dirty);
-        for (file, ()) in dirty {
-            let values = &state.files[&file];
-            if let Err(e) = write_atomically(&self.dir.join(&file), values) {
+        let _saving = self.saving.lock();
+        let later = std::mem::take(&mut self.state.lock().later);
+        for ((file, key), make) in later {
+            match make() {
+                Ok(value) => self.put(&file, &key, value),
+                Err(e) => log::error!("cannot save {key} in {file}: {e}"),
+            }
+        }
+        let files: Vec<_> = {
+            let mut state = self.state.lock();
+            let dirty = std::mem::take(&mut state.dirty);
+            let values = |file: String| state.files.get(&file).cloned().map(|v| (file, v));
+            dirty.into_iter().filter_map(values).collect()
+        };
+        for (file, values) in files {
+            if let Err(e) = write_atomically(&self.dir.join(&file), &values) {
                 log::error!("cannot save {file}: {e}");
-                state.dirty.insert(file, ());
+                self.state.lock().dirty.insert(file);
             }
         }
     }
@@ -208,6 +243,20 @@ mod tests {
             Some((serde_json::json!({"x": 1}), 4))
         );
         assert_eq!(store.read::<String>("servers.json", "missing"), None);
+    }
+
+    #[test]
+    fn only_the_last_of_several_large_values_is_made() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Persist::new(dir.path().into());
+        // Whatever the saving thread already took is made before.
+        for i in 0..100 {
+            store.write_later("player.json", "queue", move || Ok(i.into()));
+        }
+        store.flush();
+        assert_eq!(store.read::<u32>("player.json", "queue"), Some(99));
+        let store = Persist::new(dir.path().into());
+        assert_eq!(store.read::<u32>("player.json", "queue"), Some(99));
     }
 
     #[test]

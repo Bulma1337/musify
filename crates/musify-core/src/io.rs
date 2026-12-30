@@ -42,3 +42,9 @@ pub fn run_cover(job: impl FnOnce() + Send + 'static) {
         .get_or_init(|| pool("cover", COVER_THREADS))
         .send(Box::new(job));
 }
+
+/// Runs `job` after the ones given here before: reports to the server must not overtake each other.
+pub fn run_ordered(job: impl FnOnce() + Send + 'static) {
+    static POOL: OnceLock<Sender<Job>> = OnceLock::new();
+    let _ = POOL.get_or_init(|| pool("reports", 1)).send(Box::new(job));
+}
