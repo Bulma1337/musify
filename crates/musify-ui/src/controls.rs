@@ -228,7 +228,7 @@ impl RenderOnce for Slider {
                     .left_0()
                     .w(relative(shown))
                     .rounded_full()
-                    .bg(cx.accent().fill_bright(50., 1., 1. + 0.1 * lit)),
+                    .child(cx.accent().layer(1. + 0.1 * lit, 999.)),
             );
         let (change, commit) = (self.on_change, self.on_commit);
         let base = div()

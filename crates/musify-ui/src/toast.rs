@@ -82,7 +82,7 @@ pub(crate) fn render(
                     if toast.error {
                         this.bg(theme::danger()).text_color(theme::black(1.))
                     } else {
-                        this.bg(accent.fill_in(7., 1.)).text_color(accent.on)
+                        this.child(accent.layer(1., 8.)).text_color(accent.on)
                     }
                 })
                 .child(toast.message.clone())

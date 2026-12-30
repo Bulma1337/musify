@@ -410,7 +410,7 @@ fn download_row(entry: &DownloadEntry, cx: &App) -> AnyElement {
                     .h_full()
                     .w(relative(f32::from(done) / 100.))
                     .rounded_full()
-                    .bg(cx.accent().fill_in(48., 4.)),
+                    .child(cx.accent().layer(1., 999.)),
             )
     });
     let text = div().id("status").child(status.clone()).tip(status);

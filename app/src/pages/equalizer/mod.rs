@@ -218,7 +218,7 @@ impl EqualizerPage {
         let layer = scaled_layer(state.scale(1.03, 0.97)).rounded_full();
         let (layer, color) = if active {
             (
-                layer.bg(accent.fill_bright(3., 1., 1. + 0.1 * state.hover)),
+                layer.child(accent.layer(1. + 0.1 * state.hover, 999.)),
                 accent.on,
             )
         } else {

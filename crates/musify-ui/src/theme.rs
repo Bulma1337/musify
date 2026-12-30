@@ -3,8 +3,8 @@
 use std::borrow::Cow;
 
 use gpui::{
-    App, Background, BoxShadow, Canvas, Global, Hsla, Pixels, Rems, Rgba, Styled as _, Window,
-    canvas, fill, hsla, linear_color_stop, linear_gradient, px, rems, rgb,
+    App, Background, BoxShadow, Canvas, Corners, Global, Hsla, Pixels, Rems, Rgba, Styled as _,
+    Window, canvas, fill, hsla, linear_color_stop, linear_gradient, px, rems, rgb,
 };
 use gpui_component::{Theme as KitTheme, ThemeColor, ThemeMode};
 use musify_core::settings::accents::{AccentPreset, DEFAULT_ACCENT, accent_preset};
@@ -22,8 +22,10 @@ pub fn upx(pixels: f32, window: &Window) -> Pixels {
     window.rem_size() * (pixels / BASE)
 }
 
-/// A gradient at `angle` degrees over a box of this shape, exactly as CSS draws it: GPUI bends the
-/// angle and the ends of a slanted gradient when the box is not square. The stops are `0.` to `1.`.
+/// A gradient at `angle` degrees over a box of this shape, as CSS draws it: GPUI bends the angle and
+/// the ends of a slanted gradient when the box is not square. The stops are `0.` to `1.`. The size
+/// has to be the real one; where it is not known, a layer finds it out ([`slanted_layer`],
+/// [`Accent::layer`]).
 pub fn slanted(
     angle: f32,
     width: f32,
@@ -31,7 +33,27 @@ pub fn slanted(
     from: (Hsla, f32),
     to: (Hsla, f32),
 ) -> Background {
-    let (x, y) = (angle.to_radians().sin(), -angle.to_radians().cos());
+    let (bent, stretch) = bend(angle, width, height);
+    let stop = |(color, at): (Hsla, f32)| linear_color_stop(color, 0.5 + (at - 0.5) * stretch);
+    linear_gradient(bent, stop(from), stop(to))
+}
+
+/// The angle GPUI needs for a gradient at `angle` degrees, and how much longer it has to be. GPUI
+/// measures along the side the gradient leans to more. Near 45° a box that is drawn a pixel larger
+/// would lean to the other one, so the gradient is turned a little towards the long side there.
+fn bend(angle: f32, width: f32, height: f32) -> (f32, f32) {
+    let (mut x, mut y) = (angle.to_radians().sin(), -angle.to_radians().cos());
+    let margin = 1. + (1.5 / width.min(height)).min(0.5);
+    let (long, short) = if width > height {
+        (x.abs(), &mut y)
+    } else {
+        (y.abs(), &mut x)
+    };
+    if width != height && short.abs() > long / margin && short.abs() < long * margin {
+        *short = short.signum() * long / margin;
+    }
+    let length = x.hypot(y);
+    let (x, y) = (x / length, y / length);
     let bent = if width > height {
         x.atan2(-y * width / height)
     } else {
@@ -39,18 +61,29 @@ pub fn slanted(
     };
     let along = if x.abs() > y.abs() { width } else { height };
     let stretch = (width * x.abs() + height * y.abs()) / along;
-    let stop = |(color, at): (Hsla, f32)| linear_color_stop(color, 0.5 + (at - 0.5) * stretch);
-    linear_gradient(bent.to_degrees(), stop(from), stop(to))
+    (bent.to_degrees(), stretch)
 }
 
-/// [`slanted`] behind the content of a `relative` element, whatever its size.
+/// [`slanted`] behind the content of an element, whatever its size: as the first child.
 pub fn slanted_layer(angle: f32, from: (Hsla, f32), to: (Hsla, f32), radius: f32) -> Canvas<()> {
+    layer(Corners::all(radius), move |width, height| {
+        slanted(angle, width, height, from, to)
+    })
+}
+
+/// Fills an element with what `draw` gives for its real size.
+fn layer(radii: Corners<f32>, draw: impl Fn(f32, f32) -> Background + 'static) -> Canvas<()> {
     canvas(
         |_, _, _| (),
         move |bounds, (), window, _| {
-            let (width, height) = (bounds.size.width / px(1.), bounds.size.height / px(1.));
-            let gradient = slanted(angle, width, height, from, to);
-            window.paint_quad(fill(bounds, gradient).corner_radii(upx(radius, window)));
+            let (width, height) = (bounds.size.width, bounds.size.height);
+            if width <= px(0.) || height <= px(0.) {
+                return;
+            }
+            let round = width.min(height) / 2.;
+            let radii = radii.map(|radius| upx(*radius, window).min(round));
+            let background = draw(width / px(1.), height / px(1.));
+            window.paint_quad(fill(bounds, background).corner_radii(radii));
         },
     )
     .absolute()
@@ -181,15 +214,23 @@ impl Accent {
 
     /// Filled surfaces as wide as high: play buttons, dots.
     pub fn fill(&self) -> Background {
-        self.fill_in(1., 1.)
+        self.fill_bright(1., 1., 1.)
     }
 
-    /// Filled surfaces of (about) this shape; only the ratio counts.
-    pub fn fill_in(&self, width: f32, height: f32) -> Background {
-        self.fill_bright(width, height, 1.)
+    /// The filled surface of an element of any size, as its first child. `factor` is a
+    /// `filter: brightness(…)`; hovered buttons use 1.1.
+    pub fn layer(self, factor: f32, radius: f32) -> Canvas<()> {
+        self.layer_with(factor, Corners::all(radius))
     }
 
-    /// [`Accent::fill_in`] with `filter: brightness(…)`; hovered buttons use 1.1.
+    /// [`Accent::layer`] with a radius for each corner.
+    pub fn layer_with(self, factor: f32, radii: Corners<f32>) -> Canvas<()> {
+        layer(radii, move |width, height| {
+            self.fill_bright(width, height, factor)
+        })
+    }
+
+    /// Filled surfaces of exactly this shape; only the ratio counts.
     pub fn fill_bright(&self, width: f32, height: f32, factor: f32) -> Background {
         match self.stops {
             Some([from, to]) => slanted(
@@ -311,4 +352,64 @@ pub fn shadow_sm() -> Vec<BoxShadow> {
         shadow(1., 3., 0.1),
         shadow(1., 2., 0.1).spread_radius(px(-1.)),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Where on the gradient GPUI's shader puts a point of the drawn box.
+    fn drawn(angle: f32, stretch: f32, (w, h): (f32, f32), (x, y): (f32, f32)) -> f32 {
+        let (mut dx, mut dy) = (angle.to_radians().sin(), -angle.to_radians().cos());
+        if w > h {
+            dy *= h / w;
+        } else {
+            dx *= w / h;
+        }
+        let across = ((x - w / 2.) * dx + (y - h / 2.) * dy) / dx.hypot(dy);
+        let along = if dx.abs() > dy.abs() { w } else { h };
+        0.5 + across / along / stretch
+    }
+
+    /// Where CSS puts it.
+    fn wanted(angle: f32, (w, h): (f32, f32), (x, y): (f32, f32)) -> f32 {
+        let (dx, dy) = (angle.to_radians().sin(), -angle.to_radians().cos());
+        0.5 + ((x - w / 2.) * dx + (y - h / 2.) * dy) / (w * dx.abs() + h * dy.abs())
+    }
+
+    #[test]
+    fn gradients_run_as_in_css_even_when_the_box_is_rounded_to_whole_pixels() {
+        let boxes: [(f32, f32); 9] = [
+            (77., 4.),
+            (4., 90.),
+            (160., 40.),
+            (159., 40.),
+            (40., 24.),
+            (1280., 24.),
+            (28., 130.),
+            (296., 209.),
+            (56., 56.),
+        ];
+        for angle in [135., 160., 200., 90., 180.] {
+            for (w, h) in boxes {
+                // Thin bars only have the 135° of the accent.
+                if w.min(h) < 100. && ![135., 90., 180.].contains(&angle) {
+                    continue;
+                }
+                let (bent, stretch) = bend(angle, w, h);
+                for (more_w, more_h) in [(0., 0.), (0.6, 0.), (0., 0.6), (-0.6, 0.), (0., -0.6)] {
+                    let size = (w + more_w, h + more_h);
+                    for (x, y) in [(0., 0.), (1., 0.), (0., 1.), (1., 1.), (0.3, 0.6)] {
+                        let point = (size.0 * x, size.1 * y);
+                        let off = drawn(bent, stretch, size, point) - wanted(angle, size, point);
+                        let allowed = if size == (w, h) { 0.02 } else { 0.04 };
+                        assert!(
+                            off.abs() < allowed,
+                            "{angle}° over {size:?} at {point:?} is off by {off}"
+                        );
+                    }
+                }
+            }
+        }
+    }
 }

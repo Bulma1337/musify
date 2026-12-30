@@ -128,7 +128,7 @@ impl RenderOnce for Button {
         let bright = 1. + 0.1 * state.hover;
         let (layer, color) = match self.variant {
             ButtonVariant::Primary => (
-                scaled_layer(state.scale(1.03, 0.97)).bg(accent.fill_bright(3., 1., bright)),
+                scaled_layer(state.scale(1.03, 0.97)).child(accent.layer(bright, 999.)),
                 accent.on,
             ),
             ButtonVariant::Secondary => (

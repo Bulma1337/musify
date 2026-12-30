@@ -133,7 +133,7 @@ fn slider(
                 .bottom(relative(share.min(0.5)))
                 .h(relative((share - 0.5).abs()))
                 .rounded_full()
-                .bg(cx.accent().fill_in(1., 10.)),
+                .child(cx.accent().layer(1., 999.)),
         )
         .child(
             div()

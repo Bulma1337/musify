@@ -411,7 +411,7 @@ fn move_bar(progress: &MoveProgress, window: &mut Window, cx: &mut App) -> Div {
                     .h_full()
                     .w(relative(fraction))
                     .rounded_full()
-                    .bg(cx.accent().fill_in(100., 6.)),
+                    .child(cx.accent().layer(1., 999.)),
             ),
         )
 }

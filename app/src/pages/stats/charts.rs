@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use gpui::prelude::*;
-use gpui::{Div, ElementId, Hsla, Role, SharedString, Stateful, div};
+use gpui::{Corners, Div, ElementId, Hsla, Role, SharedString, Stateful, div};
 use musify_core::history::heatmap::{
     CalendarDay, calendar_days, calendar_totals, calendar_weeks, heat_level, local_day_number,
     month_labels, peak_cell,
@@ -298,6 +298,11 @@ fn bar_share(played_ms: u64, max: u64) -> f32 {
 
 pub(super) fn month_bars(charts: &Charts, accent: Accent) -> Stateful<Div> {
     let max = charts.months.iter().map(|m| m.played_ms).max().unwrap_or(0);
+    let top = Corners {
+        top_left: 3.,
+        top_right: 3.,
+        ..Corners::default()
+    };
     let bars = charts.months.iter().enumerate().map(|(i, month)| {
         let (year, number) = year_month(&month.month);
         let (year, played_ms) = (year.to_owned(), month.played_ms);
@@ -307,8 +312,7 @@ pub(super) fn month_bars(charts: &Charts, accent: Accent) -> Stateful<Div> {
             .flex_1()
             .min_w_0()
             .h(u(height))
-            .rounded_t(u(3.))
-            .bg(accent.fill_in(28., height.max(1.)))
+            .child(accent.layer_with(1., top))
             .tooltip(move |_, cx| {
                 let name = format!("{} {year}", month_name(number, NameStyle::Short));
                 let minutes = format_number(minutes_of(played_ms) as f64);

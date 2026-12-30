@@ -67,7 +67,7 @@ pub fn update_button(window: &mut Window, cx: &mut App) -> Option<impl IntoEleme
             .child(
                 button::scaled_layer(grow)
                     .rounded_full()
-                    .bg(accent.fill_in(4., 1.)),
+                    .child(accent.layer(1., 999.)),
             )
             .children(state.ring(999., cx))
             .child(div().relative().child(sign))
