@@ -20,6 +20,7 @@ use gpui::{
 };
 use gpui_component::Root;
 use image::{GenericImage as _, RgbaImage};
+use musify_core::history::PlayRecord;
 use musify_core::layout::Layout;
 use musify_core::model::{AlbumListOptions, AlbumListType};
 use musify_core::player::{ContextKind, PlayContext, Provider};
@@ -84,7 +85,7 @@ fn options(cx: &App) -> WindowOptions {
         window_bounds: Some(WindowBounds::centered(None, size, cx)),
         // The user goes on with something else meanwhile.
         focus: false,
-        ..crate::window_options(cx)
+        ..crate::window_options(true, cx)
     }
 }
 
@@ -435,8 +436,47 @@ fn prepare_player(provider: &Provider, cx: &mut AsyncApp) {
     });
 }
 
+/// An invented listening history for the statistics, if a file with one lies beside the pictures.
+fn prepare_history(dir: &Path, provider: &Provider, cx: &mut AsyncApp) {
+    let history = cx.update(|cx| cx.services().history.clone());
+    let server = &provider.server().id;
+    if history.years(server).is_ok_and(|years| !years.is_empty()) {
+        return;
+    }
+    let Ok(file) = std::fs::read(dir.join("../demo-history.json")) else {
+        return;
+    };
+    let plays: Vec<serde_json::Value> = serde_json::from_slice(&file).expect("a history");
+    for play in plays {
+        let text = |key: &str| play[key].as_str().map(str::to_owned);
+        let flag = |key: &str| play[key].as_bool().unwrap_or_default();
+        let play = PlayRecord {
+            server_id: server.clone(),
+            track_id: text("trackId").unwrap_or_default(),
+            started_at: play["startedAt"].as_i64().unwrap_or_default(),
+            played_ms: play["playedMs"].as_u64().unwrap_or_default(),
+            duration_ms: play["durationMs"].as_u64().unwrap_or_default(),
+            completed: flag("completed"),
+            skipped: flag("skipped"),
+            counted: flag("counted"),
+            context_type: text("contextType"),
+            context_id: text("contextId"),
+            title: text("title").unwrap_or_default(),
+            artist: text("artist").unwrap_or_default(),
+            artist_id: text("artistId"),
+            album: text("album"),
+            album_id: text("albumId"),
+            genre: text("genre"),
+            cover: text("cover"),
+            tz_offset_min: play["tzOffsetMin"].as_i64().unwrap_or_default() as i32,
+        };
+        history.record(&play).expect("recorded");
+    }
+}
+
 async fn draw_pages(dir: &Path, names: &[String], cx: &mut AsyncApp) {
     let provider = connect(cx).await;
+    prepare_history(dir, &provider, cx);
     let opened = cx.update(|cx| {
         let options = options(cx);
         cx.open_window(options, |window, cx| {

@@ -92,7 +92,8 @@ fn load(source: &str, px: u32, services: &Services) -> Option<RgbaImage> {
         .map(|image| image.to_rgba8())
 }
 
-fn cover_bytes(
+/// A cover as the server sends it, or the image the user chose. Blocks.
+pub(super) fn cover_bytes(
     provider: &dyn MusicProvider,
     cover: &str,
     size: u32,

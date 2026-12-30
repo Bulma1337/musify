@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, LazyLock};
 
 use gpui::{App, Global};
+use musify_core::downloads::sort_favorites;
 use musify_core::equalizer::actions::EqMemory;
 use musify_core::i18n::{t, t_with};
 use musify_core::io;
@@ -87,7 +88,12 @@ pub fn play_artist(id: &str, name: &str, cx: &mut App) {
 
 pub fn play_liked(cx: &mut App) {
     let context = PlayContext::new(ContextKind::Liked, None, &t("library.likedSongs"));
-    play_or_toggle(context, |server| Ok(server.starred()?.tracks), cx);
+    // In the order the page shows them.
+    play_or_toggle(
+        context,
+        |server| Ok(sort_favorites(server.starred()?.tracks)),
+        cx,
+    );
 }
 
 pub fn add_to_queue(tracks: Tracks, cx: &mut App) {

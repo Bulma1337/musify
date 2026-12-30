@@ -14,6 +14,7 @@ use musify_ui::*;
 use crate::state::{self, AppState as _, Route};
 
 use super::account::account_button;
+use super::update_button::update_button;
 
 pub struct TitleBar {
     search: Entity<InputState>,
@@ -249,6 +250,7 @@ impl Render for TitleBar {
                 .flex_1()
                 .items_start()
                 .justify_end()
+                .children(update_button(window, cx))
                 .child(settings)
                 .children(account_button(window, cx))
                 .child(window_controls(window, cx)),

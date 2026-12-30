@@ -15,7 +15,8 @@ use musify_audio::api::EngineEvent;
 use musify_cast::connect::{SessionInfo, connect};
 use musify_cast::discovery::{SCAN_TIME, lan_client, scan};
 use musify_cast::session::{EndReason, MediaHost, RemoteCommand, Session, SessionEvent};
-use musify_cast::{FoundDevice, NetGate, NetworkDevice, Renderer};
+pub use musify_cast::{DeviceKind, NetworkDevice, Protocol};
+use musify_cast::{FoundDevice, NetGate, Renderer};
 use parking_lot::Mutex;
 
 /// How long switching back (or turning off) waits for the device to stop.

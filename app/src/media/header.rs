@@ -268,7 +268,7 @@ impl RenderOnce for PageHeader {
                     .cursor_pointer()
                     .opacity(0.)
                     .group_hover("cover", |style| style.opacity(1.))
-                    .child(icon(name).size(40.))
+                    .child(icon(name).size(28.))
                     .child(label)
                     .on_click(move |_, window, cx| on_click(window, cx))
             }));

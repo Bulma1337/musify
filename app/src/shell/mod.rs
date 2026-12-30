@@ -4,6 +4,7 @@
 mod account;
 mod main_view;
 mod title_bar;
+mod update_button;
 
 use gpui::prelude::*;
 use gpui::{

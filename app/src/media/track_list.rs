@@ -238,7 +238,7 @@ fn drop_position(y: f32, count: usize) -> usize {
 }
 
 /// How strongly the page scrolls for a pointer at `y` of an area from `top` to `bottom`.
-fn pull(y: f32, top: f32, bottom: f32, edge: f32) -> f32 {
+pub fn pull(y: f32, top: f32, bottom: f32, edge: f32) -> f32 {
     if y < top + edge {
         -((top + edge - y) / edge).min(1.)
     } else if y > bottom - edge {

@@ -18,6 +18,7 @@ mod settings;
 pub mod actions;
 pub mod data;
 pub mod lyrics;
+pub mod system;
 pub mod updates;
 pub mod window;
 
@@ -41,7 +42,7 @@ use musify_core::starred::StarredChanges;
 use musify_core::{i18n, io};
 
 pub use images::{
-    CoverColor, artist_image, cover_color, cover_key, forget_cover, picture_source, track_color,
+    CoverColor, artist_image, cover_color, forget_cover, picture_source, track_color,
 };
 pub use queries::{Fetch, Query};
 pub use router::{Route, Router};
@@ -103,7 +104,6 @@ impl Progress {
 
 /// Starts everything the app runs on. Once, before the first window.
 pub fn start(cx: &mut App) {
-    musify_core::paths::move_old_data();
     let persist = Persist::new(musify_core::paths::data_dir());
     let language = load_language(&persist);
     i18n::set_language(language.as_deref().unwrap_or_else(|| i18n::detect()));

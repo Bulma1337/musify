@@ -1,7 +1,7 @@
 //! Small marks: audio quality, explicit content, downloaded.
 
 use gpui::prelude::*;
-use gpui::{App, Div, IntoElement, Stateful, div};
+use gpui::{App, Div, Stateful, div};
 use musify_core::i18n::t;
 use musify_ui::*;
 

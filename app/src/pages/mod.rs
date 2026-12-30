@@ -24,7 +24,7 @@ use crate::state::Route;
 
 use album::AlbumPage;
 pub use connect::ConnectServer;
-pub use lyrics::LyricsPreview;
+pub use lyrics::{LyricsLines, LyricsPreview};
 
 /// Makes the page of a route. It lives as long as it can be returned to.
 pub fn open(route: &Route, window: &mut Window, cx: &mut App) -> AnyView {

@@ -369,7 +369,6 @@ impl RenderOnce for RangeSlider {
             .flex()
             .items_center()
             .gap(u(12.))
-            .when(self.disabled, |this| this.opacity(0.5))
             .when_some(reset, |this, (on_change, default)| {
                 this.on_click(move |event, window, cx| {
                     if event.click_count() == 2 {
@@ -381,6 +380,7 @@ impl RenderOnce for RangeSlider {
                 Slider::new(self.id, self.label, (self.value - min) / span)
                     .flex_1()
                     .step(step / span)
+                    .disabled(self.disabled)
                     .value_text(text.clone())
                     .when_some(change, |this, on_change| {
                         this.on_change(move |value, window, cx| {
@@ -395,6 +395,7 @@ impl RenderOnce for RangeSlider {
                     .text_right()
                     .type_sm()
                     .text_color(theme::subdued())
+                    .when(self.disabled, |this| this.opacity(0.5))
                     .child(text),
             )
     }

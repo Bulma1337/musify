@@ -30,12 +30,12 @@ pub use badges::{downloaded_glyph, explicit_badge, quality_badge};
 pub use card::MediaCard;
 pub use cover::{Cover, Fallback};
 pub use downloads::{download_button, download_mark};
-pub use grid::{card_grid, card_width, shelf};
+pub use grid::{card_grid, shelf};
 pub use header::PageHeader;
 pub use heart::HeartIcon;
 pub use play_button::PlayButton;
 pub use shuffle::shuffle_toggle;
-pub use track_list::{TrackDrag, TrackList};
+pub use track_list::{TrackDrag, TrackList, drag_label, pull};
 pub use track_menu::track_menu;
 
 /// What a click does.

@@ -85,6 +85,11 @@ impl MenuItem {
         self.submenu = Some(menu);
         self
     }
+    /// Shows an arrow at the end, for an entry with a submenu.
+    pub fn arrow(mut self) -> Self {
+        self.trailing = Some(icon(Icon::ChevronRight));
+        self
+    }
 }
 
 #[derive(Clone)]
