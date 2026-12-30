@@ -34,6 +34,8 @@ pub struct TextInput {
     state: Entity<InputState>,
     disabled: bool,
     hint: Option<SharedString>,
+    /// For screen readers; the hint serves as well.
+    label: Option<SharedString>,
 }
 
 impl TextInput {
@@ -42,8 +44,15 @@ impl TextInput {
             state: state.clone(),
             disabled: false,
             hint: None,
+            label: None,
         }
     }
+
+    fn label(mut self, label: SharedString) -> Self {
+        self.label = Some(label);
+        self
+    }
+
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
         self
@@ -68,7 +77,9 @@ impl RenderOnce for TextInput {
         if !focused {
             forget_focus(&focus);
         }
+        let label = self.label.or_else(|| self.hint.clone());
         let input = Input::new(&self.state)
+            .when_some(label, |this, label| this.aria_label(label))
             .appearance(false)
             .bordered(false)
             .focus_bordered(false)
@@ -226,11 +237,15 @@ impl RenderOnce for TextField {
         let mut field = div().flex().flex_col().gap(u(6.));
         field.style().refine(&self.style);
         field
-            .child(div().type_sm().bold().child(self.label))
+            .child(div().type_sm().bold().child(self.label.clone()))
             .child(
                 frame
                     .when(toggle.is_some(), |this| this.pr(u(48.)))
-                    .child(TextInput::new(&self.state).disabled(self.disabled))
+                    .child(
+                        TextInput::new(&self.state)
+                            .label(self.label)
+                            .disabled(self.disabled),
+                    )
                     .children(toggle),
             )
             .children(match (self.error, self.hint) {
