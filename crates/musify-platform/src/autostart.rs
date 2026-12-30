@@ -1,5 +1,6 @@
 //! Starting with Windows: the entry of the user's `Run` key, the same one version 1 wrote.
 
+use musify_core::paths::{IDENTIFIER, identifier};
 use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
 use windows::Win32::System::Registry::{
     HKEY_CURRENT_USER, REG_BINARY, REG_SZ, RRF_RT_ANY, RRF_RT_REG_BINARY, RegDeleteKeyValueW,
@@ -11,9 +12,18 @@ const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 /// Where the Task Manager notes that the user switched an entry off.
 const APPROVED_KEY: &str =
     r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
+/// As version 1 called it.
 const VALUE: &str = "Musify";
 /// What the Task Manager writes for "enabled"; version 1 reset its note the same way.
 const APPROVED_ON: [u8; 12] = [2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+
+/// The name of the entry. A test profile has its own, so that it never replaces the user's.
+fn value(identifier: &str) -> String {
+    match identifier.strip_prefix(IDENTIFIER) {
+        Some(profile) if !profile.is_empty() => format!("{VALUE} ({})", &profile[1..]),
+        _ => VALUE.to_owned(),
+    }
+}
 
 /// Whether Windows starts Musify when the user signs in. Reads the registry.
 pub fn is_enabled() -> bool {
@@ -22,7 +32,7 @@ pub fn is_enabled() -> bool {
         RegGetValueW(
             HKEY_CURRENT_USER,
             &HSTRING::from(RUN_KEY),
-            &HSTRING::from(VALUE),
+            &HSTRING::from(value(&identifier())),
             RRF_RT_ANY,
             None,
             None,
@@ -42,9 +52,10 @@ pub fn set_enabled(enabled: bool) -> Result<(), String> {
         .to_str()
         .and_then(command_line)
         .ok_or("the path of the program cannot be used for autostart")?;
-    set_string(RUN_KEY, VALUE, &command)?;
+    let name = value(&identifier());
+    set_string(RUN_KEY, &name, &command)?;
     // Without this an entry switched off in the Task Manager would stay off.
-    set_value(APPROVED_KEY, VALUE, REG_BINARY.0, &APPROVED_ON)
+    set_value(APPROVED_KEY, &name, REG_BINARY.0, &APPROVED_ON)
 }
 
 /// Writes a text below the user's part of the registry; missing keys are created.
@@ -73,12 +84,17 @@ fn set_value(key: &str, name: &str, kind: u32, data: &[u8]) -> Result<(), String
 }
 
 fn remove() -> Result<(), String> {
+    remove_value(RUN_KEY)?;
+    remove_value(APPROVED_KEY)
+}
+
+fn remove_value(key: &str) -> Result<(), String> {
     // SAFETY: plain registry call with valid strings.
     let done = unsafe {
         RegDeleteKeyValueW(
             HKEY_CURRENT_USER,
-            &HSTRING::from(RUN_KEY),
-            &HSTRING::from(VALUE),
+            &HSTRING::from(key),
+            &HSTRING::from(value(&identifier())),
         )
     };
     if done == ERROR_FILE_NOT_FOUND {
@@ -95,7 +111,7 @@ fn switched_off() -> bool {
         RegGetValueW(
             HKEY_CURRENT_USER,
             &HSTRING::from(APPROVED_KEY),
-            &HSTRING::from(VALUE),
+            &HSTRING::from(value(&identifier())),
             RRF_RT_REG_BINARY,
             None,
             Some(data.as_mut_ptr().cast()),
@@ -130,6 +146,23 @@ mod tests {
         );
         assert_eq!(command_line(""), None);
         assert_eq!(command_line("a\"b.exe"), None);
+    }
+
+    #[test]
+    fn a_test_profile_leaves_the_users_entry_alone() {
+        assert_eq!(value(IDENTIFIER), "Musify");
+        assert_eq!(value(&format!("{IDENTIFIER}.dev")), "Musify (dev)");
+        assert_ne!(value(&identifier()), "Musify", "tests run with a profile");
+    }
+
+    /// Writes and removes the entry of the test profile, never the user's.
+    #[test]
+    fn the_entry_can_be_added_and_removed() {
+        set_enabled(true).unwrap();
+        assert!(is_enabled());
+        set_enabled(false).unwrap();
+        assert!(!is_enabled());
+        set_enabled(false).unwrap();
     }
 
     #[test]
