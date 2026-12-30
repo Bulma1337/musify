@@ -1,10 +1,25 @@
 //! Tooltips: what the `title` attribute was.
 
+use std::time::{Duration, Instant};
+
 use gpui::prelude::*;
-use gpui::{AnyView, App, Context, Div, SharedString, Stateful, Window, div};
+use gpui::{AnyView, App, Context, Div, Empty, Global, SharedString, Stateful, Window, div};
 
 use crate::text::TypeExt as _;
 use crate::theme::{self, shadow, u};
+
+/// After a click the pointer still rests on the element, but its tooltip is not wanted any more: it
+/// would cover the menu that has just opened.
+const AFTER_PRESS: Duration = Duration::from_secs(1);
+
+struct LastPress(Instant);
+
+impl Global for LastPress {}
+
+/// The window's root view reports every mouse press.
+pub fn pressed(cx: &mut App) {
+    cx.set_global(LastPress(Instant::now()));
+}
 
 struct Tip(SharedString);
 
@@ -28,6 +43,11 @@ impl Render for Tip {
 }
 
 pub fn tip_view(text: SharedString, cx: &mut App) -> AnyView {
+    let press = cx.try_global::<LastPress>();
+    if press.is_some_and(|press| press.0.elapsed() < AFTER_PRESS) {
+        // Stays empty until the pointer leaves the element.
+        return cx.new(|_| Empty).into();
+    }
     cx.new(|_| Tip(text)).into()
 }
 

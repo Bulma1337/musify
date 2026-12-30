@@ -4,9 +4,7 @@
 use std::sync::Arc;
 
 use gpui::prelude::*;
-use gpui::{
-    AnyElement, AnyView, Context, Div, Entity, Window, div, linear_color_stop, linear_gradient,
-};
+use gpui::{AnyElement, AnyView, Context, Div, Entity, Window, div};
 use musify_core::color::darken;
 use musify_core::i18n::t;
 use musify_core::model::Track;
@@ -157,10 +155,11 @@ fn frame(color: CoverColor) -> Div {
         .size_full()
         .overflow_hidden()
         .text_color(theme::text())
-        .bg(linear_gradient(
+        .child(theme::slanted_layer(
             160.,
-            linear_color_stop(shade(0.6), 0.),
-            linear_color_stop(shade(0.2), 1.),
+            (shade(0.6), 0.),
+            (shade(0.2), 1.),
+            0.,
         ))
         .child(drag_layer())
 }

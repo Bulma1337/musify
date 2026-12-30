@@ -256,7 +256,7 @@ fn audio_status(cx: &App) -> Option<Div> {
             .rounded_full()
             .type_xs();
         if output.bit_perfect {
-            pill.bg(accent.fill())
+            pill.bg(accent.fill_in(4., 1.))
                 .text_color(accent.on)
                 .bold()
                 .child(icon(Icon::AudioWaveform).size(12.))

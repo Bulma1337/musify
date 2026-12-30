@@ -321,9 +321,10 @@ mod tests {
             [(0, 0., 50.), (1, 0., 25.)]
         );
         // A word across both rows fills the first one first.
-        assert_eq!(lit_spans(&rows, &[3..7], &[0.25], x), [(0, 30., 40.)]);
+        let long = std::slice::from_ref(&(3..7));
+        assert_eq!(lit_spans(&rows, long, &[0.25], x), [(0, 30., 40.)]);
         assert_eq!(
-            lit_spans(&rows, &[3..7], &[0.75], x),
+            lit_spans(&rows, long, &[0.75], x),
             [(0, 30., 50.), (1, 0., 10.)]
         );
         // Neighbours become one part.
@@ -331,7 +332,7 @@ mod tests {
             lit_spans(&rows, &[0..2, 2..4], &[1., 1.], x),
             [(0, 0., 40.)]
         );
-        assert!(lit_spans(&rows, &[0..5], &[0.], x).is_empty());
+        assert!(lit_spans(&rows, std::slice::from_ref(&(0..5)), &[0.], x).is_empty());
     }
 
     #[test]

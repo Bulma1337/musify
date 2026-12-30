@@ -89,10 +89,6 @@ impl Router {
         self.index > 0
     }
 
-    pub fn can_go_forward(&self) -> bool {
-        self.index + 1 < self.entries.len()
-    }
-
     /// Opens a page; `false` if it is the one shown.
     pub(super) fn push(&mut self, route: Route) -> bool {
         if *self.route() == route {
@@ -167,7 +163,9 @@ mod tests {
         router.go(-1);
         router.push(Route::Stats);
         assert!(!router.remembers(album));
-        assert!(!router.can_go_forward());
+        let last = router.entry();
+        router.go(1);
+        assert_eq!(router.entry(), last);
     }
 
     #[test]

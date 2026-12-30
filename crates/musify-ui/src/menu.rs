@@ -574,6 +574,7 @@ pub struct Select {
     label: SharedString,
     chosen: SharedString,
     outlined: bool,
+    soft_arrow: bool,
     menu: Rc<dyn Fn(&App) -> Menu>,
     style: StyleRefinement,
 }
@@ -591,6 +592,7 @@ pub fn select(
         label: label.into(),
         chosen: chosen.into(),
         outlined: false,
+        soft_arrow: false,
         menu: Rc::new(menu),
         style: StyleRefinement::default(),
     }
@@ -600,6 +602,12 @@ impl Select {
     /// With a border on the surface color instead of a filled box.
     pub fn outlined(mut self) -> Self {
         self.outlined = true;
+        self
+    }
+
+    /// With a dimmed arrow.
+    pub fn soft_arrow(mut self) -> Self {
+        self.soft_arrow = true;
         self
     }
 }
@@ -615,6 +623,7 @@ impl RenderOnce for Select {
         let state = Interaction::new(self.id.clone(), window, cx);
         let probe = Probe::new(self.id.clone(), window, cx);
         let menu = self.menu;
+        let soft_arrow = self.soft_arrow;
         let bounds = probe.clone();
         let mut field = state
             .track(div().id(self.id))
@@ -644,7 +653,11 @@ impl RenderOnce for Select {
             .child(probe.element())
             .children(state.ring(6., cx))
             .child(div().flex_1().min_w_0().truncate().child(self.chosen))
-            .child(icon(Icon::ChevronDown).size(16.))
+            .child(
+                icon(Icon::ChevronDown)
+                    .size(16.)
+                    .when(soft_arrow, |icon| icon.color(theme::subdued())),
+            )
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(move |_, window, cx| {
                 let bounds: Bounds<Pixels> = bounds.bounds();

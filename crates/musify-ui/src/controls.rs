@@ -228,7 +228,7 @@ impl RenderOnce for Slider {
                     .left_0()
                     .w(relative(shown))
                     .rounded_full()
-                    .bg(cx.accent().fill_bright(1. + 0.1 * lit)),
+                    .bg(cx.accent().fill_bright(50., 1., 1. + 0.1 * lit)),
             );
         let (change, commit) = (self.on_change, self.on_commit);
         let base = div()
@@ -456,7 +456,7 @@ impl RenderOnce for Switch {
             let on = self.on;
             let base = state.track(base).cursor_pointer();
             let base = if on {
-                base.bg(cx.accent().fill_bright(1. + 0.1 * state.hover))
+                base.bg(cx.accent().fill_bright(40., 24., 1. + 0.1 * state.hover))
             } else {
                 base.bg(mix(theme::muted(), theme::subdued(), state.hover))
             };

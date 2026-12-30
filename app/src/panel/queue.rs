@@ -671,7 +671,7 @@ fn line_top(target: Target, manual: usize, hint: f32) -> Option<f32> {
     let rows = FIRST_HEADING + ROW + HEADING;
     let at = target.index as f32 * ROW - 1.;
     match target.section {
-        Section::Manual => (manual > 0).then(|| rows + at),
+        Section::Manual => (manual > 0).then_some(rows + at),
         Section::Upcoming => {
             let above = if manual == 0 {
                 hint

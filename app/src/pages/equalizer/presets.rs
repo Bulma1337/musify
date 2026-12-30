@@ -137,6 +137,7 @@ pub fn preset_bar(_window: &mut Window, cx: &mut App) -> impl IntoElement + use<
         preset_menu,
     )
     .outlined()
+    .soft_arrow()
     .flex_grow(1.)
     .flex_basis(u(176.))
     .max_w(u(256.))

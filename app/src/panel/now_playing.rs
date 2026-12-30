@@ -4,10 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use gpui::prelude::*;
-use gpui::{
-    AnyElement, App, Context, Div, ElementId, Entity, Role, SharedString, Window, div,
-    linear_color_stop, linear_gradient,
-};
+use gpui::{AnyElement, App, Context, Div, ElementId, Entity, Role, SharedString, Window, div};
 use musify_core::html_text::strip_html;
 use musify_core::i18n::format::{format_date, format_duration, format_number};
 use musify_core::i18n::t;
@@ -305,12 +302,28 @@ impl NowPlayingPanel {
         let height = width * if compact { 9. / 16. } else { 3. / 4. };
         let top = div().flex_none().w_full().h(u(height)).rounded_t(u(6.));
         let top = match picture_state {
-            ImageState::Ready(image) => top.child(picture(image).size_full().rounded_t(u(6.))),
+            // Absolute, or the picture keeps its own shape and reaches below the box.
+            ImageState::Ready(image) => top.relative().child(
+                picture(image)
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .rounded_t(u(6.)),
+            ),
             ImageState::Loading => top,
-            ImageState::Missing => top.bg(linear_gradient(
-                135.,
-                linear_color_stop(cx.accent().soft(), 0.),
-                linear_color_stop(theme::highlight(), 1.),
+            // Corner to corner. The accent is mixed into the card first: between a see-through and a
+            // solid color the gradient would light up in the middle.
+            ImageState::Missing => top.bg(theme::slanted(
+                // Tailwind's "to bottom right": the middle line runs through the other corners.
+                90. + (width / height).atan().to_degrees(),
+                width,
+                height,
+                (
+                    mix(theme::elevated(), cx.accent().base, cx.accent().soft().a),
+                    0.,
+                ),
+                (theme::highlight(), 1.),
             )),
         };
 

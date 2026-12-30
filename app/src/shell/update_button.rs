@@ -64,7 +64,11 @@ pub fn update_button(window: &mut Window, cx: &mut App) -> Option<impl IntoEleme
             .font_px(13.)
             .bold()
             .text_color(accent.on)
-            .child(button::scaled_layer(grow).rounded_full().bg(accent.fill()))
+            .child(
+                button::scaled_layer(grow)
+                    .rounded_full()
+                    .bg(accent.fill_in(4., 1.)),
+            )
             .children(state.ring(999., cx))
             .child(div().relative().child(sign))
             .child(div().relative().child(label)),

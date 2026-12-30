@@ -309,9 +309,9 @@ mod tests {
 
     #[test]
     fn only_new_data_rebuilds_the_list() {
-        let first = page(0..2);
-        assert!(same(&[first.clone()], &[first.clone()]));
-        assert!(!same(&[first.clone()], &[page(0..2)]));
-        assert!(!same(&[first], &[]));
+        let first = [page(0..2)];
+        assert!(same(&first, &first.clone()));
+        assert!(!same(&first, &[page(0..2)]));
+        assert!(!same(&first, &[]));
     }
 }

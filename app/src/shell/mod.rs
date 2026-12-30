@@ -376,7 +376,10 @@ impl Render for Shell {
             .font_family(theme::FONT)
             .type_px(14., 21.)
             .capture_key_down(cx.listener(Self::shortcut))
-            .capture_any_mouse_down(cx.listener(|this, _, _, _| this.tabbing = false))
+            .capture_any_mouse_down(cx.listener(|this, _, _, cx| {
+                this.tabbing = false;
+                tooltip::pressed(cx);
+            }))
             .on_mouse_down(
                 MouseButton::Navigate(NavigationDirection::Back),
                 |_, _, cx| cx.go_back(),

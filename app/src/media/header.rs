@@ -38,7 +38,6 @@ pub struct PageHeader {
     cover: Option<String>,
     fallback: Fallback,
     round: bool,
-    picture: Option<SharedString>,
     art: Option<Art>,
     color: Option<CoverColor>,
     description: Option<AnyElement>,
@@ -77,7 +76,6 @@ impl PageHeader {
             cover: None,
             fallback: Fallback::default(),
             round: false,
-            picture: None,
             art: None,
             color: None,
             description: None,
@@ -99,11 +97,6 @@ impl PageHeader {
     }
     pub fn round(mut self) -> Self {
         self.round = true;
-        self
-    }
-    /// A picture that is not one of the server's covers (`state::artist_image`).
-    pub fn picture(mut self, picture: Option<SharedString>) -> Self {
-        self.picture = picture;
         self
     }
     /// Generated artwork instead of a cover; gets the edge length and should fill it.
@@ -235,7 +228,6 @@ impl RenderOnce for PageHeader {
                 .child(draw(edge)),
             None => div().child(
                 Cover::new(self.cover.as_deref(), edge)
-                    .picture(self.picture)
                     .fallback(self.fallback)
                     .round(self.round),
             ),

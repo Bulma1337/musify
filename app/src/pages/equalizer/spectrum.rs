@@ -8,7 +8,8 @@ use std::time::{Duration, Instant};
 
 use gpui::prelude::*;
 use gpui::{
-    App, Bounds, Context, Global, Hsla, PathBuilder, Pixels, Window, canvas, div, point, px,
+    App, Bounds, ContentMask, Context, Global, Hsla, PathBuilder, Pixels, Window, canvas, div,
+    point, px,
 };
 use musify_audio::api::SpectrumFrame;
 use musify_core::equalizer::SpectrumDemand;
@@ -162,7 +163,11 @@ impl Render for Spectrum {
         div().size_full().child(
             canvas(
                 |_, _, _| {},
-                move |bounds, _, window, _| paint(&levels, color, bounds, window),
+                move |bounds, _, window, _| {
+                    window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                        paint(&levels, color, bounds, window);
+                    });
+                },
             )
             .size_full(),
         )

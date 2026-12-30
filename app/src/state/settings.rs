@@ -26,10 +26,6 @@ impl SettingsModel {
     pub fn settings(&self) -> &Settings {
         &self.settings
     }
-
-    pub fn language(&self) -> Option<&str> {
-        self.language.as_deref()
-    }
 }
 
 pub(super) fn cache_bytes(settings: &Settings) -> u64 {

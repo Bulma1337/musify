@@ -3,8 +3,8 @@
 use std::borrow::Cow;
 
 use gpui::{
-    App, Background, BoxShadow, Global, Hsla, Pixels, Rems, Rgba, Window, hsla, linear_color_stop,
-    linear_gradient, px, rems, rgb,
+    App, Background, BoxShadow, Canvas, Global, Hsla, Pixels, Rems, Rgba, Styled as _, Window,
+    canvas, fill, hsla, linear_color_stop, linear_gradient, px, rems, rgb,
 };
 use gpui_component::{Theme as KitTheme, ThemeColor, ThemeMode};
 use musify_core::settings::accents::{AccentPreset, DEFAULT_ACCENT, accent_preset};
@@ -20,6 +20,43 @@ pub fn u(pixels: f32) -> Rems {
 /// The same as [`u`] where real pixels are needed (canvas, comparisons with measured bounds).
 pub fn upx(pixels: f32, window: &Window) -> Pixels {
     window.rem_size() * (pixels / BASE)
+}
+
+/// A gradient at `angle` degrees over a box of this shape, exactly as CSS draws it: GPUI bends the
+/// angle and the ends of a slanted gradient when the box is not square. The stops are `0.` to `1.`.
+pub fn slanted(
+    angle: f32,
+    width: f32,
+    height: f32,
+    from: (Hsla, f32),
+    to: (Hsla, f32),
+) -> Background {
+    let (x, y) = (angle.to_radians().sin(), -angle.to_radians().cos());
+    let bent = if width > height {
+        x.atan2(-y * width / height)
+    } else {
+        (x * height / width).atan2(-y)
+    };
+    let along = if x.abs() > y.abs() { width } else { height };
+    let stretch = (width * x.abs() + height * y.abs()) / along;
+    let stop = |(color, at): (Hsla, f32)| linear_color_stop(color, 0.5 + (at - 0.5) * stretch);
+    linear_gradient(bent.to_degrees(), stop(from), stop(to))
+}
+
+/// [`slanted`] behind the content of a `relative` element, whatever its size.
+pub fn slanted_layer(angle: f32, from: (Hsla, f32), to: (Hsla, f32), radius: f32) -> Canvas<()> {
+    canvas(
+        |_, _, _| (),
+        move |bounds, (), window, _| {
+            let (width, height) = (bounds.size.width / px(1.), bounds.size.height / px(1.));
+            let gradient = slanted(angle, width, height, from, to);
+            window.paint_quad(fill(bounds, gradient).corner_radii(upx(radius, window)));
+        },
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
 }
 
 /// Current zoom of the interface (1 = 100 %).
@@ -142,18 +179,25 @@ impl Accent {
         Self::from_preset(accent_preset(id))
     }
 
-    /// Filled surfaces: play buttons, sliders, switches.
+    /// Filled surfaces as wide as high: play buttons, dots.
     pub fn fill(&self) -> Background {
-        self.fill_bright(1.)
+        self.fill_in(1., 1.)
     }
 
-    /// [`Accent::fill`] with `filter: brightness(…)`; hovered buttons use 1.1.
-    pub fn fill_bright(&self, factor: f32) -> Background {
+    /// Filled surfaces of (about) this shape; only the ratio counts.
+    pub fn fill_in(&self, width: f32, height: f32) -> Background {
+        self.fill_bright(width, height, 1.)
+    }
+
+    /// [`Accent::fill_in`] with `filter: brightness(…)`; hovered buttons use 1.1.
+    pub fn fill_bright(&self, width: f32, height: f32, factor: f32) -> Background {
         match self.stops {
-            Some([from, to]) => linear_gradient(
+            Some([from, to]) => slanted(
                 135.,
-                linear_color_stop(brighten(from, factor), 0.),
-                linear_color_stop(brighten(to, factor), 1.),
+                width,
+                height,
+                (brighten(from, factor), 0.),
+                (brighten(to, factor), 1.),
             ),
             None => brighten(self.base, factor).into(),
         }
@@ -237,9 +281,10 @@ pub fn set_zoom(zoom: f32, cx: &mut App) {
     cx.refresh_windows();
 }
 
-/// `0 y blur rgb(0 0 0 / alpha)`, in design pixels.
+/// `0 y blur rgb(0 0 0 / alpha)`, in design pixels. GPUI takes the standard deviation of the blur,
+/// which is half of what CSS calls its radius.
 pub fn shadow(y: f32, blur: f32, alpha: f32) -> BoxShadow {
-    BoxShadow::new(px(0.), px(y), black(alpha)).blur_radius(px(blur))
+    BoxShadow::new(px(0.), px(y), black(alpha)).blur_radius(px(blur / 2.))
 }
 
 /// The shadow under covers: `0 8px 24px rgb(0 0 0 / 0.5)`.

@@ -293,7 +293,6 @@ fn header_row() -> Div {
         .items_center()
         .gap(u(8.))
         .px(u(8.))
-        .mb(u(6.))
         .type_xs()
         .text_color(theme::subdued())
         .child(cell(NUMBER).child("#"))

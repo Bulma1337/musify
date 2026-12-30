@@ -14,10 +14,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use gpui::prelude::*;
-use gpui::{
-    AnyElement, App, ClickEvent, Context, Div, KeystrokeEvent, Role, Window, div,
-    linear_color_stop, linear_gradient,
-};
+use gpui::{AnyElement, App, ClickEvent, Context, Div, KeystrokeEvent, Role, Window, div};
 use musify_core::history::Summary;
 use musify_core::history::ranges::StatsRange;
 use musify_core::i18n::{t, t_with};
@@ -160,23 +157,23 @@ impl RecapPage {
         if phase == RecapPhase::Locked {
             let children = explanation(year_arg("recap.title"), year_arg("recap.locked"), c)
                 .child(home_button(c, window, cx));
-            return centered(year, &palette, width, message, children, window, cx);
+            return centered(year, width, message, children, window, cx);
         }
         let summary = data::stats(StatsRange::Year(year), SUMMARY_TOP_LIMIT, cx);
         let years = data::history_years(cx);
         if summary.is_pending() || years.is_pending() {
             let spinner = div().text_color(c.soft).child(Spinner::new(32.));
             let children = column().child(spinner);
-            return centered(year, &palette, width, message, children, window, cx);
+            return centered(year, width, message, children, window, cx);
         }
         if let Some(error) = summary.failed() {
             let children = column().child(div().text_color(c.ink).child(error_text(error)));
-            return centered(year, &palette, width, message, children, window, cx);
+            return centered(year, width, message, children, window, cx);
         }
         let Some(summary) = summary.data.filter(|summary| summary.plays > 0) else {
             let children = explanation(year_arg("recap.title"), year_arg("recap.empty"), c)
                 .child(home_button(c, window, cx));
-            return centered(year, &palette, width, message, children, window, cx);
+            return centered(year, width, message, children, window, cx);
         };
         let earlier = years.data.is_some_and(|all| all.iter().any(|&y| y < year));
         let data = self.data(summary, earlier);
@@ -279,7 +276,6 @@ impl RecapPage {
             .h(u(height))
             .overflow_hidden()
             .text_color(c.ink)
-            .bg(gradient(palette))
             .child(pattern_background(
                 self.year, width, height, false, window, cx,
             ))
@@ -417,14 +413,6 @@ fn available_height(window: &Window, cx: &App) -> f32 {
     (all - TITLE_BAR - PLAYER_BAR - banner).max(0.)
 }
 
-fn gradient(palette: &RecapPalette) -> gpui::Background {
-    linear_gradient(
-        160.,
-        linear_color_stop(theme::hex(palette.bg_from), 0.),
-        linear_color_stop(theme::hex(palette.bg_to), 1.),
-    )
-}
-
 fn column() -> Div {
     div()
         .flex()
@@ -473,7 +461,6 @@ fn home_button(c: Colors, window: &mut Window, cx: &mut App) -> AnyElement {
 /// A message on the year's colors.
 fn centered(
     year: i32,
-    palette: &RecapPalette,
     width: f32,
     height: f32,
     children: Div,
@@ -485,7 +472,6 @@ fn centered(
         .w_full()
         .h(u(height))
         .overflow_hidden()
-        .bg(gradient(palette))
         .child(pattern_background(year, width, height, false, window, cx))
         .child(
             div()

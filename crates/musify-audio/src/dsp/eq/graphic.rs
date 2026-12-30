@@ -25,7 +25,7 @@
 //! problem; it is solved with Levenberg–Marquardt on the exact digital responses at the device
 //! rate (forward-difference Jacobian), starting from 0 dB. 4–6 iterations reach a 1e-6 dB step.
 //! The TypeScript mirror (`src/features/equalizer/eqMath.ts`) implements the same algorithm; the
-//! golden fixture `src/features/equalizer/eqGolden.json` keeps both in sync.
+//! golden fixture `tests/golden/graphic_eq.json` guards the result.
 
 use crate::api::GraphicBands;
 #[cfg(doc)]

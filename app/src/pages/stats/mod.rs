@@ -373,8 +373,8 @@ fn highlight_card(
 /// "8 Dec 2026 – 14 Dec 2026"; nothing without a streak.
 fn streak_days(streak: Streak) -> Option<String> {
     (streak.days > 0).then(|| {
-        let start = format_day_number(streak.start_day, DateStyle::Medium);
-        let end = format_day_number(streak.end_day, DateStyle::Medium);
+        let start = format_day_number(streak.start_day, DateStyle::Short);
+        let end = format_day_number(streak.end_day, DateStyle::Short);
         format!("{start} – {end}")
     })
 }

@@ -6,7 +6,7 @@
 //!   `MUSIFY_PROFILE`, so that it never touches the user's own data.
 //!
 //! A shot is `[<name>=]<page>[/<argument>][:<width>x<height>][@<step>…]` with the steps
-//! `click:x,y`, `right:x,y`, `hover:x,y`, `scroll:x,y,lines`, `key:ctrl-k`, `type:text`, `wait:ms`.
+//! `click:x,y`, `right:x,y`, `hover:x,y`, `scroll:x,y,pixels`, `key:ctrl-k`, `type:text`, `wait:ms`, `volume:0`.
 //! Example: `track-menu=album@right:500,527`.
 
 use std::path::{Path, PathBuf};
@@ -192,11 +192,13 @@ enum Step {
     Key(String),
     Type(String),
     Wait(u64),
+    /// Before anything that starts to play.
+    Volume(f64),
 }
 
 impl Shot {
     fn parse(text: &str) -> Option<Self> {
-        let mut parts = text.split('@');
+        let mut parts = text.split(['@', '|']);
         let head = parts.next()?;
         let (name, rest) = head.split_once('=').unwrap_or(("", head));
         let (rest, size) = match rest.rsplit_once(':') {
@@ -228,10 +230,11 @@ impl Step {
             ("click", [x, y]) => Self::Click(MouseButton::Left, *x, *y),
             ("right", [x, y]) => Self::Click(MouseButton::Right, *x, *y),
             ("hover", [x, y]) => Self::Hover(*x, *y),
-            ("scroll", [x, y, lines]) => Self::Scroll(*x, *y, *lines),
+            ("scroll", [x, y, pixels]) => Self::Scroll(*x, *y, *pixels),
             ("key", _) => Self::Key(value.to_owned()),
             ("type", _) => Self::Type(value.to_owned()),
             ("wait", [ms]) => Self::Wait(*ms as u64),
+            ("volume", [volume]) => Self::Volume(f64::from(*volume)),
             _ => return None,
         })
     }
@@ -277,11 +280,11 @@ impl Step {
                 send(vec![up], cx);
             }
             Self::Hover(x, y) => send(vec![hover(*x, *y)], cx),
-            Self::Scroll(x, y, lines) => {
+            Self::Scroll(x, y, pixels) => {
                 send(vec![hover(*x, *y)], cx);
                 let event = ScrollEvent {
                     position: point(px(*x), px(*y)),
-                    delta: ScrollDelta::Lines(point(0., -lines)),
+                    delta: ScrollDelta::Pixels(point(px(0.), px(-pixels))),
                     ..Default::default()
                 };
                 send(vec![PlatformInput::Scroll(event)], cx);
@@ -306,6 +309,9 @@ impl Step {
                 }
             }
             Self::Wait(ms) => return wait(cx, *ms).await,
+            Self::Volume(volume) => {
+                cx.update(|cx| cx.update_player(|player| player.set_volume(*volume)));
+            }
         }
         wait(cx, 500).await;
     }

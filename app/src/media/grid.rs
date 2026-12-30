@@ -18,11 +18,6 @@ fn columns(width: f32) -> usize {
     ((width / CARD_MIN_WIDTH) as usize).max(2)
 }
 
-/// Width of a card in a shelf or grid of this width.
-pub fn card_width(width: f32) -> f32 {
-    width / columns(width) as f32
-}
-
 /// A titled row with as many cards as fit; `more` is the page with all of them. `width` is that of
 /// the shelf, `card` draws one of the `count` cards with the width it gets. Nothing without cards.
 pub fn shelf(
@@ -148,6 +143,6 @@ mod tests {
         assert_eq!(columns(527.), 2);
         assert_eq!(columns(528.), 3);
         assert_eq!(columns(1000.), 5);
-        assert!((card_width(532.) - 177.333).abs() < 0.001);
+        assert!((532. / columns(532.) as f32 - 177.333).abs() < 0.001);
     }
 }

@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use gpui::prelude::*;
 use gpui::{
     App, Bounds, FillOptions, FillRule, PathBuilder, PathStyle, Pixels, SharedString, Window,
-    canvas, fill, linear_color_stop, linear_gradient, point, px,
+    canvas, fill, point, px,
 };
 use musify_core::recap::chart::{PathCmd, Point};
 use musify_core::recap::palette::{
@@ -117,10 +117,12 @@ fn paint(
     if width <= 0. || height <= 0. {
         return;
     }
-    let gradient = linear_gradient(
+    let gradient = theme::slanted(
         GRADIENT_ANGLE as f32,
-        linear_color_stop(theme::hex(palette.bg_from), 0.),
-        linear_color_stop(theme::hex(palette.bg_to), 1.),
+        width,
+        height,
+        (theme::hex(palette.bg_from), 0.),
+        (theme::hex(palette.bg_to), 1.),
     );
     window.paint_quad(fill(bounds, gradient).corner_radii(px(radius)));
 

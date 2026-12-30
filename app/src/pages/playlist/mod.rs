@@ -337,7 +337,7 @@ impl PlaylistPage {
                 .icon_size(28.)
                 .on_click(move |_, window, cx| {
                     let menu = more_menu(&shown, cx);
-                    open_menu(menu, Anchor::below(below.bounds()), window, cx);
+                    open_menu(menu, Anchor::below(below.bounds()).touching(), window, cx);
                 }),
         );
         let row = div()

@@ -455,7 +455,8 @@ impl Render for ConnectServer {
 }
 
 /// `radial-gradient(ellipse at top, color, transparent 60%)`: GPUI has no radial gradients, so
-/// half ellipses lie on each other, each adding the same share of the color.
+/// half ellipses lie on each other, each a little nearer to the color. They are solid: adding up
+/// layers this thin would lose the darker channels to rounding.
 fn paint_glow(bounds: Bounds<Pixels>, color: Hsla, window: &mut Window) {
     const POINTS: u32 = 48;
     let width = bounds.size.width / px(1.);
@@ -482,17 +483,10 @@ fn paint_glow(bounds: Bounds<Pixels>, color: Hsla, window: &mut Window) {
             }
         }
         if let Ok(path) = path.build() {
-            let a = layer_share(step, color.a);
-            window.paint_path(path, Hsla { a, ..color });
+            let share = color.a * (step + 1) as f32 / GLOW_STEPS as f32;
+            window.paint_path(path, mix(theme::backdrop(), color.alpha(1.), share));
         }
     }
-}
-
-/// Alpha of the layer `step` (outermost first), so that all up to it cover
-/// `peak * (step + 1) / GLOW_STEPS` together.
-fn layer_share(step: u32, peak: f32) -> f32 {
-    let one = peak / GLOW_STEPS as f32;
-    one / (1. - one * step as f32)
 }
 
 fn logo() -> gpui::Img {
@@ -618,14 +612,5 @@ mod tests {
     fn an_address_without_scheme_is_tried_with_https() {
         assert_eq!(with_scheme("nas:4533"), "https://nas:4533");
         assert_eq!(with_scheme("HTTP://nas"), "HTTP://nas");
-    }
-
-    #[test]
-    fn the_glow_layers_add_up_to_the_color() {
-        let mut left = 1.;
-        for step in 0..GLOW_STEPS {
-            left *= 1. - layer_share(step, 0.22);
-        }
-        assert!((1. - left - 0.22_f32).abs() < 1e-4);
     }
 }

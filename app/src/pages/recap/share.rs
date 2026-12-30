@@ -158,7 +158,7 @@ fn ellipsize(fits: &dyn Fn(&str) -> bool, text: &str) -> String {
     // The longest beginning that fits; at least one character stays.
     let (mut low, mut high) = (0, ends.len().saturating_sub(1));
     while low < high {
-        let middle = (low + high + 1) / 2;
+        let middle = (low + high).div_ceil(2);
         if fits(&cut(ends[middle])) {
             low = middle;
         } else {
@@ -457,7 +457,7 @@ fn lay_cover(canvas: &mut RgbaImage, cover: &RgbaImage, x: u32, y: u32, edge: u3
 fn rgba(image: &RenderImage) -> Option<RgbaImage> {
     let size = image.size(0);
     let mut bytes = image.as_bytes(0)?.to_vec();
-    for pixel in bytes.chunks_exact_mut(4) {
+    for pixel in bytes.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
     }
     RgbaImage::from_raw(

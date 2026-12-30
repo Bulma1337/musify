@@ -53,7 +53,7 @@ impl RenderOnce for SettingRow {
         let texts = div()
             .flex_1()
             .min_w_0()
-            .child(div().type_base().bold().child(self.title))
+            .child(div().type_px(14., 21.).bold().child(self.title))
             .children(
                 self.description
                     .map(|text| small().mt(u(2.)).max_w(u(PROSE)).child(text)),

@@ -189,15 +189,6 @@ pub fn history_years(cx: &mut App) -> Query<Vec<i32>> {
     })
 }
 
-/// Days since the first listening, counting both ends (0 without history).
-pub fn history_days(cx: &mut App) -> Query<i64> {
-    cx.query("history/days", HISTORY, |fetch| {
-        let server = &fetch.provider.server().id;
-        auto_playlists::history_days(&fetch.services.history, server, now_ms())
-            .map_err(history_error)
-    })
-}
-
 /// The tracks of an automatic playlist. The first load may take a while: the server is asked for
 /// each track.
 pub fn auto_playlist(auto: AutoRef, cx: &mut App) -> Query<AutoPlaylist> {

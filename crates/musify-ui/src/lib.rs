@@ -5,6 +5,7 @@
 //! interface scales everything.
 
 pub mod assets;
+pub mod balanced;
 pub mod button;
 pub mod controls;
 pub mod dialog;
@@ -24,6 +25,7 @@ pub mod toast;
 pub mod tooltip;
 pub mod virtual_rows;
 
+pub use balanced::balanced;
 pub use button::{Button, ButtonSize, ButtonVariant, IconButton};
 pub use controls::{Choice, ProgressRing, RangeSlider, Segmented, Slider, Spinner, Switch};
 pub use dialog::{Confirm, Dialog, close_dialog, confirm, open_dialog};

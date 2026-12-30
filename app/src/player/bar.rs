@@ -229,7 +229,7 @@ fn speaker_strip(
             .justify_end()
             .gap(u(6.))
             .px(u(16.))
-            .bg(accent.fill())
+            .bg(accent.fill_in(1280., 24.))
             .text_color(accent.on)
             .type_xs()
             .bold()

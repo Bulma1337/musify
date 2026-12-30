@@ -223,13 +223,14 @@ impl LyricsPreview {
             .child(viewport)
             .children(state.ring(8., cx));
 
-        let card = div().mb(u(16.)).rounded(u(8.));
+        let card = div().relative().mb(u(16.)).rounded(u(8.));
         // The color of the header of an album page with this cover; neutral while it is unknown.
         let card = match color {
-            Some(color) => card.bg(linear_gradient(
+            Some(color) => card.child(theme::slanted_layer(
                 160.,
-                linear_color_stop(theme::hex(color), 0.),
-                linear_color_stop(theme::hex(darken(color, 0.6)), 1.),
+                (theme::hex(color), 0.),
+                (theme::hex(darken(color, 0.6)), 1.),
+                8.,
             )),
             None => card.bg(theme::highlight()),
         };

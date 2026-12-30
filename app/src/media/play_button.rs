@@ -70,7 +70,7 @@ impl RenderOnce for PlayButton {
             .child(
                 scaled_layer(scale)
                     .rounded_full()
-                    .bg(accent.fill_bright(bright))
+                    .bg(accent.fill_bright(1., 1., bright))
                     .shadow(vec![shadow(8., 8., 0.3)]),
             )
             .children(state.ring(999., cx))

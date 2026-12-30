@@ -377,7 +377,7 @@ impl LibrarySidebar {
                                 sidebar.update(cx, |this, cx| this.new_folder(None, window, cx));
                             }),
                     );
-                open_menu(menu, Anchor::below(below.bounds()), window, cx);
+                open_menu(menu, Anchor::below(below.bounds()).touching(), window, cx);
             });
 
         div()
@@ -532,7 +532,12 @@ impl LibrarySidebar {
                     }
                     menu = menu.item(item);
                 }
-                open_menu(menu, Anchor::below_end(below.bounds()), window, cx);
+                open_menu(
+                    menu,
+                    Anchor::below_end(below.bounds()).touching(),
+                    window,
+                    cx,
+                );
             });
 
         div()

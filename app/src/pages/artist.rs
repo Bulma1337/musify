@@ -23,13 +23,8 @@ use crate::state::{self, AppState as _, Route, artist_image, data};
 /// Popular tracks shown at first, and after "Show more".
 const FEW_TRACKS: usize = 5;
 const MANY_TRACKS: usize = 10;
-/// Height of the compact bar, as on the other pages.
-const BAR: f32 = 64.;
-/// Scroll distance over which the bar's background fades in before the hero is gone.
-const FADE: f32 = 160.;
-/// Space around the play button below the hero, and the button's size.
+/// Space around the play button below the hero.
 const ROW_PADDING: f32 = 24.;
-const BUTTON: f32 = 56.;
 /// Lines of the biography while it is collapsed.
 const BIO_LINES: usize = 6;
 

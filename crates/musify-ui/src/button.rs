@@ -128,7 +128,7 @@ impl RenderOnce for Button {
         let bright = 1. + 0.1 * state.hover;
         let (layer, color) = match self.variant {
             ButtonVariant::Primary => (
-                scaled_layer(state.scale(1.03, 0.97)).bg(accent.fill_bright(bright)),
+                scaled_layer(state.scale(1.03, 0.97)).bg(accent.fill_bright(3., 1., bright)),
                 accent.on,
             ),
             ButtonVariant::Secondary => (
@@ -145,6 +145,17 @@ impl RenderOnce for Button {
                 scaled_layer(1.).bg(brighten(theme::danger(), bright)),
                 theme::black(1.),
             ),
+        };
+        // The whole button is drawn at half strength when off. The label must not let its own
+        // surface shine through, so there it is mixed instead.
+        let (layer, color) = match self.variant {
+            _ if !off => (layer, color),
+            ButtonVariant::Primary | ButtonVariant::Danger => {
+                (layer.opacity(0.5), mix(theme::surface(), color, 0.5))
+            }
+            ButtonVariant::Secondary | ButtonVariant::Ghost => {
+                (layer.opacity(0.5), color.opacity(0.5))
+            }
         };
         let base = div().id(self.id);
         let base = if off { base } else { state.track(base) };
@@ -168,7 +179,6 @@ impl RenderOnce for Button {
             });
         button.style().refine(&self.style);
         button
-            .when(off, |this| this.opacity(0.5))
             .when(!off, |this| this.cursor_pointer())
             .child(layer.rounded_full())
             .children(state.ring(999., cx))

@@ -235,8 +235,6 @@ pub trait AppState {
     fn settings(&self) -> &Settings;
     /// Changes settings: saved and in effect at once.
     fn update_settings<R>(&mut self, change: impl FnOnce(&mut Settings) -> R) -> R;
-    /// The language the user picked; `None` = like the system.
-    fn language_choice(&self) -> Option<&str>;
     fn set_language(&mut self, language: Option<&str>);
 
     // --- Window and panels -----------------------------------------------------------------------
@@ -308,10 +306,6 @@ impl AppState for App {
 
     fn update_settings<R>(&mut self, change: impl FnOnce(&mut Settings) -> R) -> R {
         settings::update(self, change)
-    }
-
-    fn language_choice(&self) -> Option<&str> {
-        self.global::<Models>().settings.read(self).language()
     }
 
     fn set_language(&mut self, language: Option<&str>) {

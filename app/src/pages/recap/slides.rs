@@ -77,7 +77,7 @@ fn headline(text: String, xl: bool, stage: f32, c: Colors) -> Div {
         .extrabold()
         .tight()
         .text_color(c.ink)
-        .child(text)
+        .child(balanced(text))
 }
 
 /// A line of secondary text in the large size.

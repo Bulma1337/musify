@@ -1,7 +1,7 @@
 //! The generated covers of automatic playlists.
 
 use gpui::prelude::*;
-use gpui::{App, Hsla, div, linear_color_stop, linear_gradient};
+use gpui::{App, Hsla, div};
 use musify_core::auto_playlists::AutoRef;
 use musify_ui::*;
 
@@ -40,11 +40,7 @@ pub fn auto_cover(auto: AutoRef, size: f32, cx: &App) -> impl IntoElement + use<
         ),
     };
     let layer = |from: Hsla, start: f32, to: Hsla, end: f32| {
-        linear_gradient(
-            135.,
-            linear_color_stop(from, start),
-            linear_color_stop(to, end),
-        )
+        theme::slanted(135., 1., 1., (from, start), (to, end))
     };
     // GPUI's gradients have two stops. The third color of the year lists is a second layer that
     // fades in over the lower half, which gives exactly the same colors.

@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use gpui::{App, Context, SharedString, Window};
+use gpui::{App, Context, SharedString};
 use image::RgbaImage;
 use musify_core::color::{AlbumCoverLookup, cover_request_size, dominant_color, track_color_cover};
 use musify_core::http;
@@ -17,7 +17,7 @@ use musify_core::io;
 use musify_core::model::Track;
 use musify_core::paths::from_file_url;
 use musify_core::provider::MusicProvider;
-use musify_ui::{ImageKey, Images, picture_px};
+use musify_ui::{ImageKey, Images};
 use parking_lot::RwLock;
 
 use super::{AppState as _, Models, Services, data};
@@ -43,14 +43,6 @@ pub(super) fn start(services: &Services, cx: &mut App) {
 /// The name of a cover, for `musify_ui::Images`.
 pub fn picture_source(cover: &str, cx: &App) -> SharedString {
     format!("cover/{}/{cover}", cx.server_id()).into()
-}
-
-/// The picture of a cover drawn `size` design pixels wide.
-pub fn cover_key(cover: &str, size: f32, window: &Window, cx: &App) -> ImageKey {
-    ImageKey {
-        source: picture_source(cover, cx),
-        px: picture_px(size, window),
-    }
 }
 
 /// The name of an artist picture the server gave an address for (`ArtistInfo::image_url`).

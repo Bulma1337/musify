@@ -38,6 +38,8 @@ struct Shown {
     tracks: Arc<Tracks>,
 }
 
+type Genres = (Arc<Vec<Genre>>, Rc<[Genre]>);
+
 pub struct SearchPage {
     scroll: Scroll,
     /// The text of the last frame, to start at the top for a new one.
@@ -45,7 +47,7 @@ pub struct SearchPage {
     filter: SearchFilter,
     shown: Option<Shown>,
     /// The genres as loaded, and sorted for the tiles.
-    genres: Option<(Arc<Vec<Genre>>, Rc<[Genre]>)>,
+    genres: Option<Genres>,
 }
 
 impl SearchPage {

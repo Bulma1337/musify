@@ -6,9 +6,8 @@ use std::time::Duration;
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, AnyView, ClickEvent, Context, DispatchPhase, Div, Entity, MouseDownEvent,
-    MouseMoveEvent, Role, Subscription, Task, Window, canvas, div, linear_color_stop,
-    linear_gradient,
+    AnyElement, AnyView, Canvas, ClickEvent, Context, DispatchPhase, Div, Entity, MouseDownEvent,
+    MouseMoveEvent, Role, Subscription, Task, Window, canvas, div,
 };
 use musify_core::color::darken;
 use musify_core::i18n::{t, t_with};
@@ -124,20 +123,11 @@ fn cover_column(width: f32, height: f32) -> (f32, f32) {
 
 /// The colors from top to bottom: the cover's darkened, then black. GPUI's gradients have two
 /// stops, so the black end is a second layer.
-fn background(color: CoverColor) -> [Div; 2] {
-    let layer = || div().absolute().top_0().left_0().size_full();
+fn background(color: CoverColor) -> [Canvas<()>; 2] {
     let shade = |factor: f64| theme::hex(darken(color, factor));
     [
-        layer().bg(linear_gradient(
-            160.,
-            linear_color_stop(shade(0.7), 0.),
-            linear_color_stop(shade(0.25), 0.7),
-        )),
-        layer().bg(linear_gradient(
-            160.,
-            linear_color_stop(theme::black(0.), 0.7),
-            linear_color_stop(theme::black(1.), 1.),
-        )),
+        theme::slanted_layer(160., (shade(0.7), 0.), (shade(0.25), 0.7), 0.),
+        theme::slanted_layer(160., (theme::black(0.), 0.7), (theme::black(1.), 1.), 0.),
     ]
 }
 

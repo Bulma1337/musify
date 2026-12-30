@@ -301,13 +301,14 @@ pub(super) fn month_bars(charts: &Charts, accent: Accent) -> Stateful<Div> {
     let bars = charts.months.iter().enumerate().map(|(i, month)| {
         let (year, number) = year_month(&month.month);
         let (year, played_ms) = (year.to_owned(), month.played_ms);
+        let height = BARS * bar_share(played_ms, max);
         div()
             .id(("stats-month", i))
             .flex_1()
             .min_w_0()
-            .h(u(BARS * bar_share(played_ms, max)))
+            .h(u(height))
             .rounded_t(u(3.))
-            .bg(accent.fill())
+            .bg(accent.fill_in(28., height.max(1.)))
             .tooltip(move |_, cx| {
                 let name = format!("{} {year}", month_name(number, NameStyle::Short));
                 let minutes = format_number(minutes_of(played_ms) as f64);

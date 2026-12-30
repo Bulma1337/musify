@@ -483,7 +483,7 @@ fn axis_labels(width: f32, height: f32) -> Vec<AnyElement> {
             let x = left + freq_to_x(f, width.into()) as f32;
             let text = SharedString::from(format_frequency_short(f, decimal));
             // The outer labels stay inside the plot.
-            let place = label().top(u(top + height + 5.5)).w(u(40.));
+            let place = label().top(u(top + height + 6.)).w(u(40.));
             let place = if f == F_MIN {
                 place.left(u(x))
             } else if f == F_MAX {

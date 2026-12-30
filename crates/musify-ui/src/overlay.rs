@@ -125,6 +125,14 @@ impl Anchor {
         }
     }
 
+    /// Without the distance to the element below which it opens.
+    pub fn touching(mut self) -> Self {
+        if let Self::Below { gap, .. } = &mut self {
+            *gap = 0.;
+        }
+        self
+    }
+
     /// Upper left corner for something of this size, kept inside the window.
     pub(crate) fn place(self, size: Size<Pixels>, window: &Window) -> Point<Pixels> {
         let unit = |pixels: f32| upx(pixels, window);

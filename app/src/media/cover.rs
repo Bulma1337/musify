@@ -1,7 +1,7 @@
 //! Cover art: square or round, with an icon where there is no picture.
 
 use gpui::prelude::*;
-use gpui::{App, BoxShadow, SharedString, Window, div, linear_color_stop, linear_gradient};
+use gpui::{App, BoxShadow, Window, div};
 use musify_ui::theme::cover_shadow;
 use musify_ui::*;
 
@@ -33,7 +33,7 @@ impl Fallback {
 
 #[derive(IntoElement)]
 pub struct Cover {
-    source: Source,
+    cover: Option<String>,
     size: f32,
     fill: bool,
     fallback: Fallback,
@@ -42,17 +42,11 @@ pub struct Cover {
     shadow: Vec<BoxShadow>,
 }
 
-enum Source {
-    None,
-    Cover(String),
-    Picture(SharedString),
-}
-
 impl Cover {
     /// `size` is the edge length in design pixels.
     pub fn new(cover: Option<&str>, size: f32) -> Self {
         Self {
-            source: cover.map_or(Source::None, |cover| Source::Cover(cover.to_owned())),
+            cover: cover.map(str::to_owned),
             size,
             fill: false,
             fallback: Fallback::default(),
@@ -60,14 +54,6 @@ impl Cover {
             radius: 4.,
             shadow: cover_shadow(),
         }
-    }
-
-    /// Shows this picture if there is one, instead of the cover (see `state::artist_image`).
-    pub fn picture(mut self, picture: Option<SharedString>) -> Self {
-        if let Some(picture) = picture {
-            self.source = Source::Picture(picture);
-        }
-        self
     }
 
     pub fn fallback(mut self, fallback: Fallback) -> Self {
@@ -104,12 +90,8 @@ impl Cover {
 
 impl RenderOnce for Cover {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let source = match self.source {
-            Source::None => None,
-            Source::Cover(cover) => Some(picture_source(&cover, cx)),
-            Source::Picture(source) => Some(source),
-        };
-        let state = source.map_or(ImageState::Missing, |source| {
+        let state = self.cover.map_or(ImageState::Missing, |cover| {
+            let source = picture_source(&cover, cx);
             let px = picture_px(self.size, window);
             Images::get(&ImageKey { source, px }, cx)
         });
@@ -128,14 +110,26 @@ impl RenderOnce for Cover {
                 false => this.rounded(u(radius)),
             })
             .map(|this| match liked {
-                true => this.bg(linear_gradient(
+                true => this.bg(theme::slanted(
                     135.,
-                    linear_color_stop(accent.press, 0.),
-                    linear_color_stop(accent.hover, 1.),
+                    1.,
+                    1.,
+                    (accent.press, 0.),
+                    (accent.base, 0.5),
                 )),
                 false => this.bg(theme::highlight()),
             })
             .shadow(self.shadow)
+            // The third color lies over the lower half, because gradients have two stops.
+            .when(liked, |this| {
+                let clear = accent.hover.opacity(0.);
+                this.child(theme::slanted_layer(
+                    135.,
+                    (clear, 0.5),
+                    (accent.hover, 1.),
+                    radius,
+                ))
+            })
             .map(|this| match state {
                 ImageState::Ready(image) => {
                     this.child(picture(image).size_full().map(|image| match round {
