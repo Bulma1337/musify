@@ -573,7 +573,7 @@ fn top_card(
         TopResult::Track(_) => cx.player().is_context_playing(ContextKind::Search, None),
     };
     let state = Interaction::new("top-result", window, cx);
-    let shown = playing || state.hovered || state.focused;
+    let shown = playing || state.hovered || state.focus_within;
     let shown = transition("top-play", shown, 200, window, cx);
 
     let play: Act = match top {

@@ -11,6 +11,7 @@ pub mod controls;
 pub mod dialog;
 pub mod drag;
 pub mod field;
+mod focus;
 mod icon;
 mod icon_names;
 pub mod images;

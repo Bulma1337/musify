@@ -110,5 +110,5 @@ cards, page headers, track lists, menus, download buttons). Both are complete fo
 
 ### Same look, checked
 
-`target/debug/musify --shots <dir> album …` (build with `--features shots`, `MUSIFY_PROFILE=dev`) draws pages of the real
+`target/debug/musify --shots <dir> album …` (build with `--features shots`) draws pages of the real
 app against the local test server. Take pictures before and after a change and compare them.

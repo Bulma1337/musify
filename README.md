@@ -45,7 +45,7 @@ cargo build --release -p musify     # target/release/musify.exe
 packaging/windows/build.ps1         # installer in dist-native
 ```
 
-Set `MUSIFY_PROFILE=dev` to keep the settings of a test build apart from an installed Musify. Before a pull request: `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace`. How the code is built: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Changes to the sound path need a measurement test.
+Debug builds keep their settings apart from an installed Musify. Before a pull request: `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace`. How the code is built: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Changes to the sound path need a measurement test.
 
 ## License
 

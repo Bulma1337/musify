@@ -36,8 +36,8 @@ One native Rust program for Windows, drawn with GPUI; no WebView. Source-availab
 
 ## Commands
 
-- `MUSIFY_PROFILE=dev cargo run -p musify` – the app with its own settings. Never start a test build without the
-  profile: it would use the data of the installed Musify.
+- `cargo run -p musify` – the app with settings of its own (`io.github.bulma1337.musify.dev`). Start release builds only
+  with `MUSIFY_PROFILE=dev` set: without it they use the data of the installed Musify.
 - `cargo fmt --all`, `cargo clippy --workspace --all-targets --features musify/shots -- -D warnings`, `cargo test --workspace`.
 - `target/debug/musify.exe --shots <dir> <page> …` (build with `--features shots`) – pictures of pages, see `app/src/shots.rs`.
 - `packaging/windows/build.ps1` – installer. `test-installer.ps1` is only for CI: it replaces the installed Musify.

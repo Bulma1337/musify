@@ -52,7 +52,7 @@ pub fn run() {
     };
     let pages = flag == "--shots";
     if pages && musify_core::paths::identifier() == musify_core::paths::IDENTIFIER {
-        return eprintln!("set MUSIFY_PROFILE first: this must not touch your own data");
+        return eprintln!("set MUSIFY_PROFILE first: a release build would touch your own data");
     }
     let (dir, names) = (PathBuf::from(dir), names.to_vec());
     std::fs::create_dir_all(&dir).expect("the folder for the pictures");

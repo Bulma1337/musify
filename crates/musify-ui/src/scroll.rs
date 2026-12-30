@@ -13,6 +13,7 @@ use gpui::{
 };
 
 use crate::drag::{DragArea, DragPhase};
+use crate::focus;
 use crate::theme::{self, u, upx};
 
 /// Width of the scrollbar in design pixels.
@@ -32,6 +33,8 @@ struct Inner {
     overflows: Cell<bool>,
     /// Distance between the pointer and the top of the thumb while it is dragged.
     grab: Cell<Option<f32>>,
+    /// What had got the focus outside of the area, while its content is laid out.
+    outside: Cell<Option<Bounds<Pixels>>>,
     thumb_hovered: Cell<bool>,
 }
 
@@ -230,6 +233,7 @@ impl RenderOnce for ScrollArea {
 
         // Placed after the content, so its size of this frame is known.
         let watch = scroll.clone();
+        let before = scroll.clone();
         let paint = scroll.clone();
         let bar = div()
             .absolute()
@@ -242,6 +246,11 @@ impl RenderOnce for ScrollArea {
                     move |bounds, window, _| {
                         let now = watch.max() >= 1.;
                         if watch.0.overflows.replace(now) != now {
+                            window.request_animation_frame();
+                        }
+                        let outside = watch.0.outside.take();
+                        if let Some(way) = focus::end(outside, watch.viewport()) {
+                            watch.set_top((watch.top() + way).min(watch.max()));
                             window.request_animation_frame();
                         }
                         window.insert_hitbox(bounds, HitboxBehavior::Normal)
@@ -315,7 +324,11 @@ impl RenderOnce for ScrollArea {
                 }))
             });
 
-        let area = div().relative();
+        let begin = canvas(
+            move |_, _, _| before.0.outside.set(focus::begin()),
+            |_, (), _, _| {},
+        );
+        let area = div().relative().child(begin.absolute().size_0());
         match self.max_height {
             Some(height) => area.w_full().child(viewport.max_h(height)),
             None => area.size_full().min_h_0().child(viewport.h_full()),

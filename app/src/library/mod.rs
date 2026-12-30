@@ -278,8 +278,15 @@ impl LibrarySidebar {
         cx: &mut Context<Self>,
     ) -> Rc<[LibraryRow]> {
         let entries: Rc<[LibraryEntry]> = if self.downloaded_only {
-            let collections = cx.services().downloads.collections(cx.server_id());
-            entries::downloaded(&collections, &all).into()
+            let entries = cx
+                .services()
+                .downloads
+                .read_collections(cx.server_id(), |list| entries::downloaded(list, &all));
+            match &self.shown {
+                // The same as last time: nothing below has to be made again.
+                Some(shown) if *shown.entries == *entries => shown.entries.clone(),
+                _ => entries.into(),
+            }
         } else {
             all
         };

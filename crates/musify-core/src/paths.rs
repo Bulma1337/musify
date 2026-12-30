@@ -8,10 +8,17 @@ pub const IDENTIFIER: &str = "io.github.bulma1337.musify";
 pub const OLD_IDENTIFIER: &str = "io.github.bulma1337.navify";
 
 /// The identifier in use. `MUSIFY_PROFILE=<name>` gives test runs folders and a keyring of their own.
+/// Debug builds always have some: they must never touch what the installed app keeps.
 pub fn identifier() -> String {
-    match std::env::var("MUSIFY_PROFILE") {
-        Ok(profile) if !profile.is_empty() => format!("{IDENTIFIER}.{profile}"),
-        _ => IDENTIFIER.to_owned(),
+    let profile = std::env::var("MUSIFY_PROFILE").ok();
+    named(profile.as_deref(), cfg!(debug_assertions))
+}
+
+fn named(profile: Option<&str>, debug: bool) -> String {
+    match profile.filter(|name| !name.is_empty()) {
+        Some(name) => format!("{IDENTIFIER}.{name}"),
+        None if debug => format!("{IDENTIFIER}.dev"),
+        None => IDENTIFIER.to_owned(),
     }
 }
 
@@ -102,6 +109,16 @@ fn remove_all_but(dir: &Path, kept: &str) -> std::io::Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_release_build_uses_the_real_folders() {
+        assert_eq!(named(None, false), IDENTIFIER);
+        assert_eq!(named(Some(""), false), IDENTIFIER);
+        assert_ne!(named(None, true), IDENTIFIER);
+        assert_ne!(named(Some(""), true), IDENTIFIER);
+        assert_eq!(named(Some("x"), true), format!("{IDENTIFIER}.x"));
+        assert_eq!(named(Some("x"), false), format!("{IDENTIFIER}.x"));
+    }
 
     #[test]
     fn only_the_browser_data_goes() {

@@ -9,6 +9,7 @@ use gpui::{
     Task, Window, div,
 };
 
+use crate::focus::{focus_marker, forget_focus};
 use crate::theme::{ThemeExt as _, u};
 
 /// Duration of hover and press transitions.
@@ -147,6 +148,8 @@ pub struct Interaction {
     pub press: f32,
     pub hovered: bool,
     pub focused: bool,
+    /// Keyboard focus is here or on a control inside, which must not disappear then.
+    pub focus_within: bool,
     focus: FocusHandle,
 }
 
@@ -172,11 +175,17 @@ impl Interaction {
             let state = state.read(cx);
             (state.hovered, state.pressed, state.focus.clone())
         };
+        let keyboard = window.last_input_was_keyboard();
+        let focused = keyboard && focus.is_focused(window);
+        if !focused {
+            forget_focus(&focus);
+        }
         Self {
             hover: transition((id.clone(), "hover"), hovered, ms, window, cx),
             press: transition((id, "press"), pressed, ms, window, cx),
             hovered,
-            focused: focus.is_focused(window) && window.last_input_was_keyboard(),
+            focused,
+            focus_within: keyboard && focus.contains_focused(window, cx),
             state,
             focus,
         }
@@ -233,6 +242,7 @@ impl Interaction {
                 .rounded(u(radius + 4.))
                 .border_2()
                 .border_color(cx.accent().base)
+                .child(focus_marker(&self.focus))
         })
     }
 }

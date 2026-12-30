@@ -6,6 +6,7 @@ use gpui::{AnyElement, App, ElementId, Entity, SharedString, StyleRefinement, Wi
 use gpui_component::input::Input;
 pub use gpui_component::input::{InputEvent, InputState};
 
+use crate::focus::{focus_marker, forget_focus};
 use crate::icon::icon;
 use crate::icon_names::Icon;
 use crate::motion::Interaction;
@@ -62,6 +63,11 @@ impl RenderOnce for TextInput {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let style = window.text_style();
         let empty = self.state.read(cx).value().is_empty();
+        let focus = self.state.read(cx).presentation().focus_handle().clone();
+        let focused = focus.is_focused(window);
+        if !focused {
+            forget_focus(&focus);
+        }
         let input = Input::new(&self.state)
             .appearance(false)
             .bordered(false)
@@ -86,6 +92,7 @@ impl RenderOnce for TextInput {
                     .child(div().min_w_0().truncate().child(hint))
             }))
             .child(input)
+            .when(focused, |this| this.child(focus_marker(&focus)))
     }
 }
 

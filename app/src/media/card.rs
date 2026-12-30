@@ -114,7 +114,7 @@ impl RenderOnce for MediaCard {
         let grown = transition((id.clone(), "cover"), state.hovered, 300, window, cx);
         let edge = self.width - 2. * PADDING;
         let play = self.play.map(|(playing, on_play)| {
-            let shown = playing || state.hovered || state.focused;
+            let shown = playing || state.hovered || state.focus_within;
             let shown = transition((id.clone(), "play"), shown, 200, window, cx);
             (shown > 0.).then(|| {
                 div()

@@ -310,7 +310,7 @@ fn quick_tile(entry: Quick, width: f32, window: &mut Window, cx: &mut App) -> An
     let element = SharedString::from(format!("quick-{}", entry.key()));
     let state = Interaction::new(element.clone(), window, cx);
     let lit = if state.focused { 1. } else { state.hover };
-    let shown = playing || state.hovered || state.focused;
+    let shown = playing || state.hovered || state.focus_within;
     let shown = transition(
         SharedString::from(format!("{element}-play")),
         shown,

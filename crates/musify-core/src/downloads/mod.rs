@@ -339,7 +339,16 @@ impl Downloads {
 
     /// Downloaded albums, playlists and favorites of a server.
     pub fn collections(&self, server_id: &str) -> Vec<CollectionEntry> {
-        self.look(server_id, |c| c.collections().to_vec())
+        self.read_collections(server_id, <[_]>::to_vec)
+    }
+
+    /// Like `collections`, without copying them. `read` must be short and not call this object.
+    pub fn read_collections<T: Default>(
+        &self,
+        server_id: &str,
+        read: impl FnOnce(&[CollectionEntry]) -> T,
+    ) -> T {
+        self.look(server_id, |c| read(c.collections()))
             .unwrap_or_default()
     }
 
