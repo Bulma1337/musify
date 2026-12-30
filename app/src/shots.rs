@@ -14,9 +14,9 @@ use std::time::{Duration, Instant};
 
 use gpui::prelude::*;
 use gpui::{
-    AnyWindowHandle, App, AsyncApp, Entity, Keystroke, Modifiers, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, OperatingSystem, PlatformInput, ScrollDelta, ScrollEvent, Window,
-    WindowBounds, WindowOptions, div, point, px, size,
+    AnyWindowHandle, App, AsyncApp, Entity, KeyUpEvent, Keystroke, Modifiers, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, OperatingSystem, PlatformInput, ScrollDelta,
+    ScrollEvent, Window, WindowBounds, WindowOptions, div, point, px, size,
 };
 use gpui_component::Root;
 use image::{GenericImage as _, RgbaImage};
@@ -297,7 +297,11 @@ impl Step {
                 let key = Keystroke::parse_with_os(key, OperatingSystem::Windows)
                     .expect("a key such as ctrl-k");
                 window
-                    .update(cx, |_, window, cx| window.dispatch_keystroke(key, cx))
+                    .update(cx, |_, window, cx| {
+                        window.dispatch_keystroke(key.clone(), cx);
+                        let up = KeyUpEvent { keystroke: key };
+                        window.dispatch_event(PlatformInput::KeyUp(up), cx);
+                    })
                     .ok();
             }
             Self::Type(text) => {

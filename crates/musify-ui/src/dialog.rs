@@ -78,8 +78,8 @@ pub(crate) struct OpenDialog {
     scroll: Scroll,
 }
 
-/// Shows a dialog above everything else. It takes the focus; focus a field of your own afterwards if
-/// it should have it instead.
+/// Shows a dialog above everything else. Its first control gets the focus (in questions that is
+/// "Cancel"); focus a field of your own afterwards if it should have it instead.
 pub fn open_dialog(dialog: Dialog, window: &mut Window, cx: &mut App) {
     crate::menu::close_menu(window, cx);
     let previous = window.focused(cx);
@@ -97,6 +97,17 @@ pub fn open_dialog(dialog: Dialog, window: &mut Window, cx: &mut App) {
         cx.notify();
     });
     own.focus(window, cx);
+    // Its controls exist once it has been drawn.
+    window.on_next_frame(move |window, _| {
+        window.on_next_frame(move |window, cx| {
+            if own.is_focused(window) {
+                window.focus_next(cx);
+                if !own.contains_focused(window, cx) {
+                    own.focus(window, cx);
+                }
+            }
+        });
+    });
 }
 
 /// Closes the topmost dialog.

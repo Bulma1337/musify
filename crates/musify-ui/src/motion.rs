@@ -165,7 +165,8 @@ impl Interaction {
         let state = window.use_keyed_state((id.clone(), "pointer"), cx, |_, cx| Pointer {
             hovered: false,
             pressed: false,
-            focus: cx.focus_handle(),
+            // The element's own `tab_index` does not count for a handle from outside.
+            focus: cx.focus_handle().tab_index(0).tab_stop(true),
         });
         let (hovered, pressed, focus) = {
             let state = state.read(cx);
@@ -216,9 +217,7 @@ impl Interaction {
 
     /// Follows the pointer and makes the element reachable with Tab.
     pub fn track(&self, element: Stateful<Div>) -> Stateful<Div> {
-        self.track_pointer(element)
-            .track_focus(&self.focus)
-            .tab_index(0)
+        self.track_pointer(element).track_focus(&self.focus)
     }
 
     /// The outline of keyboard focus around an element with this corner radius. The element must be

@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use gpui::prelude::*;
 use gpui::{
-    Bounds, ClickEvent, Context, Entity, FocusHandle, Hsla, Image, ImageFormat, KeyDownEvent,
-    PathBuilder, Pixels, Role, SharedString, Task, Window, canvas, div, img, point, px,
+    Bounds, ClickEvent, Context, Entity, FocusHandle, Hsla, Image, ImageFormat, PathBuilder,
+    Pixels, Role, SharedString, Task, Window, canvas, div, img, point, px,
 };
 use musify_core::http;
 use musify_core::i18n::{t, t_with};
@@ -419,19 +419,6 @@ impl Render for ConnectServer {
             .track_focus(&self.focus)
             .relative()
             .size_full()
-            // Nothing else in the window moves the focus with Tab.
-            .on_key_down(|event: &KeyDownEvent, window, cx| {
-                let modifiers = event.keystroke.modifiers;
-                if event.keystroke.key != "tab" || modifiers.control || modifiers.alt {
-                    return;
-                }
-                if modifiers.shift {
-                    window.focus_prev(cx);
-                } else {
-                    window.focus_next(cx);
-                }
-                window.prevent_default();
-            })
             .child(
                 canvas(
                     |_, _, _| (),
