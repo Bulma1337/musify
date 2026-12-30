@@ -33,7 +33,20 @@ fn clamp_offset(ms: i64) -> i64 {
 }
 
 fn offsets(persist: &Persist) -> Map<String, Value> {
-    persist.read(OFFSETS_FILE, OFFSETS_KEY).unwrap_or_default()
+    persist
+        .read(OFFSETS_FILE, OFFSETS_KEY)
+        .unwrap_or_else(|| offsets_of_version_1(persist))
+}
+
+/// Version 1 kept every offset as an entry of its own in its WebView.
+fn offsets_of_version_1(persist: &Persist) -> Map<String, Value> {
+    let entries = persist.read_webview().into_iter();
+    let offsets = entries.filter_map(|(key, value)| {
+        let track = key.strip_prefix("musify.lyrics.offset.")?;
+        let ms: f64 = value.as_str()?.parse().ok()?;
+        Some((track.to_owned(), ms.into()))
+    });
+    offsets.collect()
 }
 
 /// User offset for a track in ms; positive = lyrics appear later. Only the first call reads the file.
@@ -108,5 +121,21 @@ mod tests {
         set_lyrics_offset(&persist, "t1", 0);
         assert!(!offsets(&persist).contains_key("t1"));
         assert_eq!(lyrics_offset(&persist, "t3"), 0);
+    }
+
+    #[test]
+    fn offsets_of_version_1_are_taken_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let persist = Persist::new(dir.path().into());
+        persist.write(
+            "webview.json",
+            "localStorage",
+            &serde_json::json!({ "musify.lyrics.offset.t1": "300", "musify.layout": "{}" }),
+        );
+        assert_eq!(lyrics_offset(&persist, "t1"), 300);
+        set_lyrics_offset(&persist, "t2", 100);
+        assert_eq!(lyrics_offset(&persist, "t1"), 300);
+        set_lyrics_offset(&persist, "t1", 0);
+        assert_eq!(lyrics_offset(&persist, "t1"), 0);
     }
 }

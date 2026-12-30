@@ -5,6 +5,7 @@
 //! One thread does this, a track after the other: downloading an album must not send a burst of
 //! lookups to the server and LRCLIB.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
 use std::thread;
@@ -20,6 +21,10 @@ use super::manager::Manager;
 use super::paths;
 use super::store;
 use super::{Downloads, Shared};
+
+/// Lyrics missed because Musify was closed first are looked up again for downloads this young. For
+/// older ones nothing was found: asking at every start would only burden the servers.
+const CATCH_UP_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 
 #[derive(Clone)]
 struct Source {
@@ -39,6 +44,8 @@ pub(super) struct Sidecars {
     source: Mutex<Option<Source>>,
     /// Created with the thread at the first job; the thread ends when this is dropped.
     queue: Mutex<Option<Sender<Job>>>,
+    /// Servers whose missed lyrics were looked up since the start.
+    caught_up: Mutex<HashSet<String>>,
 }
 
 /// Records a lyrics file Musify wrote next to the download at `audio`.
@@ -84,6 +91,25 @@ impl Downloads {
     pub fn set_lyrics_source(&self, source: Option<(Arc<dyn MusicProvider>, bool)>) {
         *self.shared.sidecars.source.lock() =
             source.map(|(provider, online)| Source { provider, online });
+    }
+
+    /// Lyrics of recent downloads that were not saved before Musify was closed. Once per start.
+    pub(super) fn save_missed_lyrics(&self, server_id: &str) {
+        let mut caught_up = self.shared.sidecars.caught_up.lock();
+        if !caught_up.insert(server_id.to_owned()) {
+            return;
+        }
+        drop(caught_up);
+        let young = chrono::Utc::now().timestamp_millis() - CATCH_UP_MS;
+        for entry in self.done_entries(server_id) {
+            if entry.added_at < young {
+                continue;
+            }
+            // A track with a lyrics file is skipped by the thread.
+            if let Some(path) = entry.path {
+                self.save_lyrics_later(entry.track, path);
+            }
+        }
     }
 
     /// Called when a download finishes; returns at once.
@@ -166,6 +192,28 @@ mod tests {
         assert!(recorded());
         let saved = std::fs::read_to_string(audio.with_extension("lrc")).unwrap();
         assert!(saved.contains("la la la"), "{saved}");
+    }
+
+    #[test]
+    fn lyrics_missed_before_the_app_was_closed_are_saved_after_connecting() {
+        let f = Fixture::new();
+        f.seed_done(1, true);
+        let audio = f.downloads.dir().join("Test Server/x/t1.flac");
+        std::fs::create_dir_all(audio.parent().unwrap()).unwrap();
+        std::fs::write(&audio, "audio").unwrap();
+        let provider = Arc::new(FakeProvider::new());
+        provider.set_lyrics("la la la");
+        f.downloads
+            .set_lyrics_source(Some((provider.clone(), false)));
+
+        f.downloads.on_connected(&*provider).unwrap();
+
+        let file = audio.with_extension("lrc");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !file.exists() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(std::fs::read_to_string(file).unwrap().contains("la la la"));
     }
 
     #[test]

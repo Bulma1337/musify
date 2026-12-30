@@ -62,12 +62,6 @@ impl Syncs {
     fn generation(&self) -> u64 {
         self.state.lock().generation
     }
-
-    /// The collections a sync is waiting for.
-    #[cfg(test)]
-    pub(super) fn waiting(&self) -> Vec<(String, CollectionKind, String)> {
-        self.state.lock().latest.keys().cloned().collect()
-    }
 }
 
 impl Downloads {
@@ -176,6 +170,7 @@ impl Downloads {
         if provider.is_offline() {
             return Ok(());
         }
+        self.save_missed_lyrics(&provider.server().id);
         if let Err(e) = self.resume_pending(provider) {
             log::warn!("resuming the downloads failed: {e}");
         }

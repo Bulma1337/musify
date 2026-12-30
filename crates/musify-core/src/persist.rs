@@ -123,11 +123,23 @@ impl Persist {
     /// State saved by zustand's `persist`, with its version, before any migration.
     pub fn read_state(&self, file: &str, key: &str) -> Option<(Value, u32)> {
         let raw: String = self.read(file, key)?;
-        let mut envelope: Map<String, Value> = serde_json::from_str(&raw)
+        parse_state(&raw)
             .map_err(|e| log::warn!("unreadable {key} in {file}: {e}"))
-            .ok()?;
-        let version = envelope.get("version").and_then(Value::as_u64).unwrap_or(0);
-        Some((envelope.remove("state")?, version as u32))
+            .ok()?
+    }
+
+    /// What version 1 kept in the storage of its WebView and copied to a file: key → text.
+    pub fn read_webview(&self) -> Map<String, Value> {
+        self.read("webview.json", "localStorage")
+            .unwrap_or_default()
+    }
+
+    /// Like `read_state`, for state version 1 kept in its WebView.
+    pub fn read_webview_state(&self, key: &str) -> Option<(Value, u32)> {
+        let raw = self.read_webview().remove(key)?;
+        parse_state(raw.as_str()?)
+            .map_err(|e| log::warn!("unreadable {key} of version 1: {e}"))
+            .ok()?
     }
 
     pub fn write_state<T: Serialize>(&self, file: &str, key: &str, state: &T, version: u32) {
@@ -201,6 +213,15 @@ impl Drop for Inner {
         self.state.lock().closed = true;
         self.flush();
     }
+}
+
+/// State and version out of zustand's envelope; `None` without a state.
+fn parse_state(raw: &str) -> serde_json::Result<Option<(Value, u32)>> {
+    let mut envelope: Map<String, Value> = serde_json::from_str(raw)?;
+    let version = envelope.get("version").and_then(Value::as_u64).unwrap_or(0);
+    Ok(envelope
+        .remove("state")
+        .map(|state| (state, version as u32)))
 }
 
 fn write_atomically(path: &Path, values: &Map<String, Value>) -> io::Result<()> {

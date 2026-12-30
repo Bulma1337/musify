@@ -77,10 +77,22 @@ impl Default for Layout {
 
 impl Layout {
     pub fn load(persist: &Persist) -> Self {
-        let Some((state, version)) = persist.read_state(FILE, KEY) else {
-            return Self::default();
-        };
-        Self::from_saved(&migrate(state, version))
+        if let Some((state, version)) = persist.read_state(FILE, KEY) {
+            return Self::from_saved(&migrate(state, version));
+        }
+        Self::from_version_1(persist)
+    }
+
+    /// Version 1 kept this in its WebView, the miniplayer's switch apart from the rest.
+    fn from_version_1(persist: &Persist) -> Self {
+        let mut layout = persist
+            .read_webview_state(KEY)
+            .map(|(state, version)| Self::from_saved(&migrate(state, version)))
+            .unwrap_or_default();
+        if let Some((state, _)) = persist.read_webview_state("musify.player-view") {
+            layout.mini_on_top = state["miniOnTop"].as_bool().unwrap_or(layout.mini_on_top);
+        }
+        layout
     }
 
     pub fn save(&self, persist: &Persist) {
@@ -488,5 +500,26 @@ mod tests {
         assert_eq!(commands.last(), Some(&WindowCommand::Fullscreen(true)));
         assert_eq!(state.back_to_shell(), [WindowCommand::Fullscreen(false)]);
         assert!(state.back_to_shell().is_empty());
+    }
+
+    #[test]
+    fn the_layout_of_version_1_is_taken_over_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let persist = Persist::new(dir.path().into());
+        persist.write(
+            "webview.json",
+            "localStorage",
+            &serde_json::json!({
+                "musify.layout": r#"{"state":{"libraryWidth":400,"zoom":1.2},"version":1}"#,
+                "musify.player-view": r#"{"state":{"miniOnTop":false},"version":0}"#,
+            }),
+        );
+        let mut layout = Layout::load(&persist);
+        assert_eq!((layout.library_width, layout.zoom), (400.0, 1.2));
+        assert!(!layout.mini_on_top);
+
+        layout.set_zoom(0.9);
+        layout.save(&persist);
+        assert_eq!(Layout::load(&persist).zoom, 0.9);
     }
 }
