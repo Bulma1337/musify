@@ -29,13 +29,54 @@ struct Inner {
     handle: ScrollHandle,
     /// Where the glide is heading (distance from the top), and its last step.
     target: Cell<Option<(f32, Instant)>>,
-    /// Whether the content was higher than the area in the last frame.
-    overflows: Cell<bool>,
+    /// Whether the scrollbar takes room, as decided in the last frame.
+    room: Cell<Room>,
     /// Distance between the pointer and the top of the thumb while it is dragged.
     grab: Cell<Option<f32>>,
     /// What had got the focus outside of the area, while its content is laid out.
     outside: Cell<Option<Bounds<Pixels>>>,
     thumb_hovered: Cell<bool>,
+}
+
+/// Whether the scrollbar takes room beside the content.
+///
+/// The room can decide about itself: pictures as wide as the area get lower beside the scrollbar, so
+/// that everything fits, and higher again without it, so that it does not. Going by the height alone
+/// would show and hide the scrollbar in turns, with every frame. So it only goes away when the
+/// content fits without it, too.
+#[derive(Clone, Copy, Debug, Default)]
+struct Room {
+    taken: bool,
+    /// Height of the content without the scrollbar, until it is known beside it.
+    wide: Option<f32>,
+    /// Height of the content beside the scrollbar.
+    height: f32,
+    /// How much higher the content is without the scrollbar.
+    extra: f32,
+}
+
+impl Room {
+    /// Decides for the next frame from the height of the content in this one. `limit` is the height
+    /// it has to fit in, `share` that of the scrollbar in the width of the content.
+    fn next(mut self, content: f32, limit: f32, share: f32) -> Self {
+        let fits = |height: f32| height - limit < 1.;
+        if !self.taken {
+            if !fits(content) {
+                self.taken = true;
+                self.wide = Some(content);
+            }
+            return self;
+        }
+        if let Some(wide) = self.wide.take() {
+            self.extra = (wide - content).max(0.);
+        } else if (content - self.height).abs() >= 1. {
+            // Other content. It grows with its width at most, whatever was there before.
+            self.extra = self.extra.min(content * share);
+        }
+        self.height = content;
+        self.taken = !fits(content + self.extra);
+        self
+    }
 }
 
 /// Position of a scrollable area. Keep it in the page's state so that it survives going back.
@@ -52,9 +93,24 @@ impl Scroll {
         -(self.0.handle.offset().y / px(1.))
     }
 
-    /// Whether there is something to scroll: then the scrollbar takes [`SCROLLBAR`] of the width.
+    /// Whether the scrollbar takes [`SCROLLBAR`] of the width: when there is something to scroll, or
+    /// would be without it.
     pub fn overflows(&self) -> bool {
-        self.0.overflows.get()
+        self.0.room.get().taken
+    }
+
+    /// Looks at the height of the content in this frame. True when the next one has to be drawn
+    /// because the scrollbar comes or goes.
+    fn make_room(&self, max_height: Option<Pixels>, bar: Pixels) -> bool {
+        let area = self.viewport().size;
+        let content = self.0.handle.bounds_for_item(0);
+        let content = content.map_or(area.height + px(self.max()), |bounds| bounds.size.height);
+        let limit = max_height.unwrap_or(area.height);
+        let share = bar / area.width.max(px(1.));
+        let before = self.0.room.get();
+        let next = before.next(content / px(1.), limit / px(1.), share);
+        self.0.room.set(next);
+        next.taken != before.taken
     }
 
     /// The furthest [`Scroll::top`] can get.
@@ -209,7 +265,7 @@ impl RenderOnce for ScrollArea {
         if scroll.step(cx.reduce_motion()) {
             window.request_animation_frame();
         }
-        let overflows = scroll.0.overflows.get();
+        let overflows = scroll.overflows();
         let drag = DragArea::new((self.id.clone(), "bar"), window, cx);
         let dragging = drag.dragging;
 
@@ -233,6 +289,7 @@ impl RenderOnce for ScrollArea {
 
         // Placed after the content, so its size of this frame is known.
         let watch = scroll.clone();
+        let max_height = self.max_height;
         let before = scroll.clone();
         let paint = scroll.clone();
         let bar = div()
@@ -244,8 +301,7 @@ impl RenderOnce for ScrollArea {
             .child(
                 canvas(
                     move |bounds, window, _| {
-                        let now = watch.max() >= 1.;
-                        if watch.0.overflows.replace(now) != now {
+                        if watch.make_room(max_height, bounds.size.width) {
                             window.request_animation_frame();
                         }
                         let outside = watch.0.outside.take();
@@ -414,5 +470,67 @@ impl Element for Sticky {
         _: &mut Window,
         _: &mut App,
     ) {
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The panel's width and how high its content is in it: two pictures and lines of text.
+    fn panel(width: f32) -> f32 {
+        width + (width - 32.) * 0.75 + 400.
+    }
+
+    /// Draws frames like the app and counts how often the scrollbar comes or goes.
+    fn draw(room: &mut Room, frames: usize, limit: f32, content: impl Fn(f32) -> f32) -> usize {
+        let mut changes = 0;
+        for _ in 0..frames {
+            let width = if room.taken { 308. - SCROLLBAR } else { 308. };
+            let next = room.next(content(width), limit, SCROLLBAR / width);
+            changes += usize::from(next.taken != room.taken);
+            *room = next;
+        }
+        changes
+    }
+
+    #[test]
+    fn the_scrollbar_comes_to_rest_at_every_height() {
+        for limit in 800..1000 {
+            let limit = limit as f32;
+            let mut room = Room::default();
+            draw(&mut room, 3, limit, panel);
+            assert_eq!(draw(&mut room, 50, limit, panel), 0, "height {limit}");
+            // Never something out of reach, and no room without a reason.
+            assert_eq!(room.taken, panel(308.) - limit >= 1., "height {limit}");
+        }
+    }
+
+    #[test]
+    fn resizing_the_window_shows_and_hides_the_scrollbar_once() {
+        let mut room = Room::default();
+        let mut changes = 0;
+        for limit in (800..1000).rev().chain(800..1000) {
+            changes += draw(&mut room, 1, limit as f32, panel);
+        }
+        assert_eq!(changes, 2);
+        assert!(!room.taken);
+    }
+
+    #[test]
+    fn other_content_gets_the_room_back() {
+        let mut room = Room::default();
+        draw(&mut room, 5, 910., panel);
+        assert!(room.taken, "fits only beside the scrollbar");
+        // The next track: less text.
+        assert!(draw(&mut room, 5, 910., |width| panel(width) - 60.) <= 1);
+        assert!(!room.taken);
+
+        // The content came in shorter while the scrollbar appeared.
+        let mut room = Room::default().next(5000., 910., 0.04);
+        room = room.next(850., 910., 0.04);
+        assert!(room.taken);
+        draw(&mut room, 5, 910., |_| 840.);
+        assert!(!room.taken);
     }
 }
